@@ -95,6 +95,18 @@ public partial class ArenaMatch : Node3D
     private TacticKind _tactic;
     private int _round;
     private float _roundTime;
+    /// <summary>C3: момент последнего выстрела отряда, макс. окно тишины в engaged и engaged прошлого кадра.</summary>
+    private float _lastSquadShotAt, _maxSilence, _engagedPrev;
+    /// <summary>Волна 4: выстрелы/попадания отряда по 5-секундным окнам раунда (C4-амплитуда).</summary>
+    private readonly List<int> _shotWin5 = new(), _hitWin5 = new();
+
+    private void BumpWin5(List<int> buckets)
+    {
+        var idx = (int)(_roundTime / 5f);
+        while (buckets.Count <= idx)
+            buckets.Add(0);
+        buckets[idx]++;
+    }
     private bool _roundOver;
     private float _overDelay;
     private RoundStats _stats = new();
@@ -129,6 +141,23 @@ public partial class ArenaMatch : Node3D
         public int Takedowns, TakedownsBeforeAlarm, SearchesStarted, SearchesSucceeded;
         public int PeekUp, PeekSide, CombatShots, SelfDefenseShots, Evades, Sorties, Flanks, Ambushes;
         public float FighterTime, OpenStillTime, CrowdTime, TooCloseTime;
+        // B10: разрез по ролям (индексы — RolesTactic.Role: давящий, засадник, защитник)
+        public float[] RoleFighterTime = new float[3], RoleGateTime = new float[3];
+        public int[] RoleShots = new int[3], RoleHits = new int[3], RoleHitsTaken = new int[3], RoleDeaths = new int[3];
+        public int FlankArrived, FlankFired, FlankDied, FlankEndTime, FlankEndRange, FlankEndLost, FlankEndWounded,
+            FlankAbortTimeout, FlankAbortBlocked, FlankAbortNear, FlankAbortLeft, FlankAbortWounded, FlankAbortOther, FlankRoundOver;
+        public int SortieFired, SortieDied, SortieEndTargetDead, SortieEndWounded, SortieEndTargetFar, SortieEndOther, SortieRoundOver;
+        public int AmbushSeen, AmbushSeenPath, AmbushHit, AmbushNear, AmbushPassed;
+        // волна 1 (B1/B5): прикрывающий огонь мягкого гейта и макс. окно тишины отряда в engaged
+        public int SupportShots, SupportHits;
+        public float MaxSilence;
+        // волна 2 (B4/B7/B2): парная вылазка, триггер давления, дистанции выстрелов по ролям
+        public int SortiePartnerDied, PressureByNoShot;
+        public float[] RoleShotDist = new float[3];
+        // волна 3 (B3б/в/г): отказы постановки, тыловые точки, залпы пары, успешные засады
+        public int AmbushNoPoint, AmbushRetreat, AmbushVolley, AmbushFired;
+        // волна 4: 5-секундные окна выстрелов/попаданий отряда (C4-амплитуда)
+        public int Win5Windows, Win5MaxShots, Win5Empty, Win5MaxHits;
     }
 
     public override void _Ready()
@@ -159,6 +188,14 @@ public partial class ArenaMatch : Node3D
         {
             _roundTime += dt;
             _squad.Update(dt);
+            // C3: макс. окно без выстрелов отряда, пока цель под огнём (engaged растёт этот кадр)
+            if (_squad.EngagedTime > _engagedPrev)
+            {
+                var gap = _roundTime - (_lastSquadShotAt >= 0f ? _lastSquadShotAt : 0f);
+                if (gap > _maxSilence)
+                    _maxSilence = gap;
+            }
+            _engagedPrev = _squad.EngagedTime;
             if (Stealth && _stats.DetectedAt < 0f && _brains.Any(b => b.AlarmedAt is not null))
                 _stats.DetectedAt = _roundTime;
             var outcome = Player!.IsDead ? "отряд" : _npcs.All(n => n.IsDead) ? "игрок"
@@ -296,7 +333,14 @@ public partial class ArenaMatch : Node3D
             npc.Team = 1;
             AddChild(npc);
             _npcs.Add(npc);
-            npc.Fired += _ => _stats.SquadShots++;
+            npc.Fired += _ =>
+            {
+                _stats.SquadShots++;
+                _lastSquadShotAt = _roundTime;
+                BumpWin5(_shotWin5);
+                if (_squad.Tactic is RolesTactic rt)
+                    rt.NoteShot(npc, Squad.FlatDistance(npc.GlobalPosition, Player!.GlobalPosition));
+            };
             npc.Damaged += (a, amount, src) =>
             {
                 _stats.DamageToSquad += amount;
@@ -304,8 +348,15 @@ public partial class ArenaMatch : Node3D
                     _stats.FriendlyHits++;
                 else
                     _stats.PlayerHits++;
+                if (_squad.Tactic is RolesTactic rt)
+                    rt.NoteHitTaken(npc);
             };
-            npc.Died += _ => _stats.SquadDeaths++;
+            npc.Died += _ =>
+            {
+                _stats.SquadDeaths++;
+                if (_squad.Tactic is RolesTactic rt)
+                    rt.NoteDeath(npc);
+            };
         }
         _squad = new Squad(_world, Player!) { Omniscient = !Stealth };
         foreach (var n in _npcs)
@@ -326,7 +377,12 @@ public partial class ArenaMatch : Node3D
             _sinceHit = 0f;
             _stats.DamageToPlayer += amount;
             if (src is ActorBody { Team: 1 })
+            {
                 _stats.SquadHits++;
+                BumpWin5(_hitWin5);
+                if (src is NpcAgent shooter && _squad.Tactic is RolesTactic rt)
+                    rt.NoteHit(shooter);
+            }
             _bot?.OnDamaged();
         };
         Player.ShotAt += (_, _) =>
@@ -387,6 +443,7 @@ public partial class ArenaMatch : Node3D
         BraveLayer.SortiesStarted = 0;
         RolesTactic.FlanksStarted = 0;
         RolesTactic.AmbushesSprung = 0;
+        // счётчики по ролям (B10) живут на экземпляре тактики: SetTactic ниже создаёт новый, сброс не нужен
         _squad.SetTactic(TacticFactory.Create(_tactic), Seed * 1000 + _round);
         if (Stealth)
         {
@@ -402,6 +459,11 @@ public partial class ArenaMatch : Node3D
         _stats = new RoundStats { Tactic = _tactic, Round = _round };
         CombatStats.Reset();
         _roundTime = 0f;
+        _lastSquadShotAt = -1f;
+        _maxSilence = 0f;
+        _shotWin5.Clear();
+        _hitWin5.Clear();
+        _engagedPrev = 0f;
         _roundOver = false;
     }
 
@@ -453,10 +515,62 @@ public partial class ArenaMatch : Node3D
         _stats.Sorties = BraveLayer.SortiesStarted;
         _stats.Flanks = RolesTactic.FlanksStarted;
         _stats.Ambushes = RolesTactic.AmbushesSprung;
+        _stats.SupportShots = CombatStats.SupportShots;
+        _stats.SupportHits = CombatStats.SupportHits;
+        _stats.MaxSilence = _maxSilence;
+        // волна 4: амплитуда по 5-сек окнам — пик выстрелов/попаданий и число пустых окон за раунд
+        _stats.Win5Windows = Mathf.Max(1, Mathf.CeilToInt(_roundTime / 5f));
+        _stats.Win5MaxShots = _shotWin5.Count > 0 ? _shotWin5.Max() : 0;
+        _stats.Win5MaxHits = _hitWin5.Count > 0 ? _hitWin5.Max() : 0;
+        _stats.Win5Empty = Mathf.Max(0, _stats.Win5Windows - _shotWin5.Count);
         _stats.CrowdTime = CombatStats.CrowdTime;
         _stats.TooCloseTime = CombatStats.TooCloseTime;
         _stats.FighterTime = CombatStats.FighterTime;
         _stats.OpenStillTime = CombatStats.OpenStillTime;
+        if (_squad.Tactic is RolesTactic roles)
+        {
+            roles.CloseEpisodes();
+            var c = roles.Counters;
+            _stats.RoleFighterTime = c.FighterTime;
+            _stats.RoleGateTime = c.GateTime;
+            _stats.RoleShots = c.Shots;
+            _stats.RoleHits = c.Hits;
+            _stats.RoleHitsTaken = c.HitsTaken;
+            _stats.RoleDeaths = c.Deaths;
+            _stats.RoleShotDist = c.ShotDist;
+            _stats.FlankArrived = c.FlankArrived;
+            _stats.FlankFired = c.FlankFired;
+            _stats.FlankDied = c.FlankDied;
+            _stats.FlankEndTime = c.FlankEndTime;
+            _stats.FlankEndRange = c.FlankEndRange;
+            _stats.FlankEndLost = c.FlankEndLost;
+            _stats.FlankEndWounded = c.FlankEndWounded;
+            _stats.FlankAbortTimeout = c.FlankAbortTimeout;
+            _stats.FlankAbortBlocked = c.FlankAbortBlocked;
+            _stats.FlankAbortNear = c.FlankAbortNear;
+            _stats.FlankAbortLeft = c.FlankAbortLeft;
+            _stats.FlankAbortWounded = c.FlankAbortWounded;
+            _stats.FlankAbortOther = c.FlankAbortOther;
+            _stats.FlankRoundOver = c.FlankRoundOver;
+            _stats.SortieFired = c.SortieFired;
+            _stats.SortieDied = c.SortieDied;
+            _stats.SortieEndTargetDead = c.SortieEndTargetDead;
+            _stats.SortieEndWounded = c.SortieEndWounded;
+            _stats.SortieEndTargetFar = c.SortieEndTargetFar;
+            _stats.SortieEndOther = c.SortieEndOther;
+            _stats.SortieRoundOver = c.SortieRoundOver;
+            _stats.SortiePartnerDied = c.SortiePartnerDied;
+            _stats.PressureByNoShot = c.PressureByNoShot;
+            _stats.AmbushSeen = c.AmbushSeen;
+            _stats.AmbushSeenPath = c.AmbushSeenPath;
+            _stats.AmbushHit = c.AmbushHit;
+            _stats.AmbushNear = c.AmbushNear;
+            _stats.AmbushPassed = c.AmbushPassed;
+            _stats.AmbushNoPoint = c.AmbushNoPoint;
+            _stats.AmbushRetreat = c.AmbushRetreat;
+            _stats.AmbushVolley = c.AmbushVolley;
+            _stats.AmbushFired = c.AmbushFired;
+        }
         _results.Add(_stats);
         if (outcome == "отряд")
             _score++;
@@ -491,10 +605,63 @@ public partial class ArenaMatch : Node3D
 
     private string Style => (Stealth ? "stealth" : DefensiveBot ? "defensive_bot" : "aggressive_bot") + ReportSuffix;
 
+    // B10: колонки по ролям — строго в конце csv, чтобы старые парсеры не сломались
+    private const string RolesCsvHeader =
+        "roles_engager_time,roles_engager_gate,roles_engager_shots,roles_engager_hits,roles_engager_hits_taken,roles_engager_deaths," +
+        "roles_ambusher_time,roles_ambusher_gate,roles_ambusher_shots,roles_ambusher_hits,roles_ambusher_hits_taken,roles_ambusher_deaths," +
+        "roles_defender_time,roles_defender_gate,roles_defender_shots,roles_defender_hits,roles_defender_hits_taken,roles_defender_deaths," +
+        "roles_flank_arrived,roles_flank_fired,roles_flank_died,roles_flank_end_time,roles_flank_end_range,roles_flank_end_lost,roles_flank_end_wounded," +
+        "roles_flank_abort_timeout,roles_flank_abort_blocked,roles_flank_abort_near,roles_flank_abort_wounded,roles_flank_abort_other,roles_flank_round_over," +
+        "roles_sortie_fired,roles_sortie_died,roles_sortie_end_target_dead,roles_sortie_end_target_far,roles_sortie_end_other,roles_sortie_round_over," +
+        "roles_ambush_seen,roles_ambush_seen_path,roles_ambush_hit,roles_ambush_near,roles_ambush_passed," +
+        "roles_support_shots,roles_support_hits,roles_max_silence," +
+        "roles_sortie_end_wounded,roles_sortie_partner_died,roles_pressure_noshot,roles_flank_abort_left," +
+        "roles_engager_shot_dist,roles_ambusher_shot_dist,roles_defender_shot_dist," +
+        "roles_ambush_no_point,roles_ambush_retreat,roles_ambush_volley,roles_ambush_fired," +
+        "roles_win5_windows,roles_win5_max_shots,roles_win5_empty,roles_win5_max_hits";
+
+    private static string RolesCsvRow(RoundStats r, CultureInfo inv)
+    {
+        var parts = new List<string>();
+        for (var i = 0; i < 3; i++)
+        {
+            parts.Add(r.RoleFighterTime[i].ToString("0.0", inv));
+            parts.Add(r.RoleGateTime[i].ToString("0.0", inv));
+            parts.Add(r.RoleShots[i].ToString());
+            parts.Add(r.RoleHits[i].ToString());
+            parts.Add(r.RoleHitsTaken[i].ToString());
+            parts.Add(r.RoleDeaths[i].ToString());
+        }
+        foreach (var v in new[]
+                 {
+                     r.FlankArrived, r.FlankFired, r.FlankDied, r.FlankEndTime, r.FlankEndRange, r.FlankEndLost, r.FlankEndWounded,
+                     r.FlankAbortTimeout, r.FlankAbortBlocked, r.FlankAbortNear, r.FlankAbortWounded, r.FlankAbortOther, r.FlankRoundOver,
+                     r.SortieFired, r.SortieDied, r.SortieEndTargetDead, r.SortieEndTargetFar, r.SortieEndOther, r.SortieRoundOver,
+                     r.AmbushSeen, r.AmbushSeenPath, r.AmbushHit, r.AmbushNear, r.AmbushPassed, r.SupportShots, r.SupportHits,
+                 })
+            parts.Add(v.ToString());
+        parts.Add(r.MaxSilence.ToString("0.0", inv));
+        parts.Add(r.SortieEndWounded.ToString());
+        parts.Add(r.SortiePartnerDied.ToString());
+        parts.Add(r.PressureByNoShot.ToString());
+        parts.Add(r.FlankAbortLeft.ToString());
+        for (var i = 0; i < 3; i++)
+            parts.Add(r.RoleShotDist[i].ToString("0.0", inv));
+        parts.Add(r.AmbushNoPoint.ToString());
+        parts.Add(r.AmbushRetreat.ToString());
+        parts.Add(r.AmbushVolley.ToString());
+        parts.Add(r.AmbushFired.ToString());
+        parts.Add(r.Win5Windows.ToString());
+        parts.Add(r.Win5MaxShots.ToString());
+        parts.Add(r.Win5Empty.ToString());
+        parts.Add(r.Win5MaxHits.ToString());
+        return string.Join(",", parts);
+    }
+
     private void WriteReport()
     {
         var inv = CultureInfo.InvariantCulture;
-        var csv = new StringBuilder("tactic,round,outcome,time,squad_shots,squad_hits,player_shots,player_hits,friendly_hits,squad_deaths,damage_to_player,damage_to_squad,crossfire,engaged,player_hp_left,detected_at,takedowns,takedowns_before_alarm,searches,searches_found,peek_up,peek_side,selfdefense_shots,evades,fighter_time,open_still_time,sorties,crowd_time,too_close_time,flanks,ambushes\n");
+        var csv = new StringBuilder("tactic,round,outcome,time,squad_shots,squad_hits,player_shots,player_hits,friendly_hits,squad_deaths,damage_to_player,damage_to_squad,crossfire,engaged,player_hp_left,detected_at,takedowns,takedowns_before_alarm,searches,searches_found,peek_up,peek_side,selfdefense_shots,evades,fighter_time,open_still_time,sorties,crowd_time,too_close_time,flanks,ambushes," + RolesCsvHeader + "\n");
         foreach (var r in _results)
             csv.AppendLine(string.Join(",", r.Tactic, r.Round + 1, r.Outcome, r.Time.ToString("0.0", inv),
                 r.SquadShots, r.SquadHits, r.PlayerShots, r.PlayerHits, r.FriendlyHits, r.SquadDeaths,
@@ -503,7 +670,7 @@ public partial class ArenaMatch : Node3D
                 r.DetectedAt.ToString("0.0", inv), r.Takedowns, r.TakedownsBeforeAlarm, r.SearchesStarted, r.SearchesSucceeded,
                 r.PeekUp, r.PeekSide, r.SelfDefenseShots, r.Evades, r.FighterTime.ToString("0.0", inv),
                 r.OpenStillTime.ToString("0.0", inv), r.Sorties, r.CrowdTime.ToString("0.0", inv),
-                r.TooCloseTime.ToString("0.0", inv), r.Flanks, r.Ambushes));
+                r.TooCloseTime.ToString("0.0", inv), r.Flanks, r.Ambushes) + "," + RolesCsvRow(r, inv));
 
         var md = new StringBuilder();
         md.AppendLine($"Бот-игрок ({(Stealth ? "подкрадывается, после тревоги — напористый бой" : DefensiveBot ? "обороняется у старта" : "напористый")}): HP {BotHealth:0}, перезарядка {BotFireCooldown:0.00} с; отряд: {SquadSize} × HP 100, " +
@@ -545,6 +712,107 @@ public partial class ArenaMatch : Node3D
                 ft > 0 ? 100.0 * g.Sum(r => r.OpenStillTime) / ft : 0, g.Average(r => r.Sorties),
                 ft > 0 ? 100.0 * g.Sum(r => r.CrowdTime) / ft : 0, ft > 0 ? 100.0 * g.Sum(r => r.TooCloseTime) / ft : 0,
                 g.Average(r => r.Flanks), g.Average(r => r.Ambushes)));
+        }
+
+        var roles = _results.Where(r => r.Tactic == TacticKind.Roles).ToList();
+        if (roles.Count > 0)
+        {
+            var n = roles.Count;
+            md.AppendLine();
+            md.AppendLine("Роли — разрез по ролям (суммы за серию; право огня сэмплируется раз в такт планирования 0,4 с):");
+            md.AppendLine();
+            md.AppendLine("| Роль | Боец-секунды | Доля боец-времени | Секунды с правом огня | % времени роли с правом | Выстрелы | Попадания | Точность | Средняя дистанция выстрела, м | Получено попаданий | Потери |");
+            md.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+            var totalFt = roles.Sum(r => r.RoleFighterTime.Sum());
+            string[] roleNames = { "Давящие", "Засадники", "Защитники" };
+            for (var i = 0; i < 3; i++)
+            {
+                var ft = roles.Sum(r => r.RoleFighterTime[i]);
+                var gt = roles.Sum(r => r.RoleGateTime[i]);
+                var sh = roles.Sum(r => r.RoleShots[i]);
+                var hi = roles.Sum(r => r.RoleHits[i]);
+                var dist = roles.Sum(r => r.RoleShotDist[i]);
+                md.AppendLine(string.Format(inv, "| {0} | {1:0} | {2:0}% | {3:0} | {4:0}% | {5} | {6} | {7:0}% | {8:0.0} | {9} | {10} |",
+                    roleNames[i], ft, totalFt > 0 ? 100.0 * ft / totalFt : 0, gt, ft > 0 ? 100.0 * gt / ft : 0,
+                    sh, hi, sh > 0 ? 100.0 * hi / sh : 0, sh > 0 ? dist / sh : 0,
+                    roles.Sum(r => r.RoleHitsTaken[i]), roles.Sum(r => r.RoleDeaths[i])));
+            }
+            var totalTime = roles.Sum(r => r.Time);
+            var totalGate = roles.Sum(r => r.RoleGateTime.Sum());
+            md.AppendLine();
+            md.AppendLine(string.Format(inv,
+                "Среднее одновременных стрелков: {0:0.0} (сумма права огня / время раундов); суммарное время боёв: {1:0} с.",
+                totalTime > 0 ? totalGate / totalTime : 0, totalTime));
+            var supSh = roles.Sum(r => r.SupportShots);
+            var supHi = roles.Sum(r => r.SupportHits);
+            var squadSh = roles.Sum(r => r.SquadShots);
+            md.AppendLine(string.Format(inv,
+                "Прикрывающий огонь (мягкий гейт B1): {0} выстрелов ({1:0.0}% отряда), {2} попаданий, точность {3:0}%; " +
+                "макс. окно тишины в engaged: среднее {4:0.0} с, худшее {5:0.0} с.",
+                supSh, squadSh > 0 ? 100.0 * supSh / squadSh : 0, supHi, supSh > 0 ? 100.0 * supHi / supSh : 0,
+                roles.Average(r => r.MaxSilence), roles.Max(r => r.MaxSilence)));
+            md.AppendLine(string.Format(inv,
+                "Давление по суммарному NoShotTime (B7, без таймера кемперства): {0} запусков ({1:0.00}/раунд); погибших напарников смельчака (B4): {2}.",
+                roles.Sum(r => r.PressureByNoShot), roles.Sum(r => r.PressureByNoShot) / (double)n, roles.Sum(r => r.SortiePartnerDied)));
+
+            md.AppendLine();
+            md.AppendLine("Исходы обходов и вылазок (среднее за раунд; сумма исходов = начато, «дошёл» и «стрелял» — независимые отметки):");
+            md.AppendLine();
+            md.AppendLine("| Показатель | Обход | Вылазка |");
+            md.AppendLine("| --- | --- | --- |");
+            string Avg(Func<RoundStats, int> f) => (roles.Sum(f) / (double)n).ToString("0.00", inv);
+            md.AppendLine($"| Начато | {Avg(r => r.Flanks)} | {Avg(r => r.Sorties)} |");
+            md.AppendLine($"| Дошёл до точки | {Avg(r => r.FlankArrived)} | — |");
+            md.AppendLine($"| Стрелял | {Avg(r => r.FlankFired)} | {Avg(r => r.SortieFired)} |");
+            md.AppendLine($"| Погиб | {Avg(r => r.FlankDied)} | {Avg(r => r.SortieDied)} |");
+            md.AppendLine($"| Финиш: время вышло (10 с) | {Avg(r => r.FlankEndTime)} | — |");
+            md.AppendLine($"| Финиш: игрок ушёл от точки | {Avg(r => r.FlankEndRange)} | — |");
+            md.AppendLine($"| Финиш: ранен (HP<30%) | {Avg(r => r.FlankEndWounded)} | — |");
+            md.AppendLine($"| Финиш: позиция потеряна/прочее | {Avg(r => r.FlankEndLost)} | — |");
+            md.AppendLine($"| Отбой: не дошёл за 20 с | {Avg(r => r.FlankAbortTimeout)} | — |");
+            md.AppendLine($"| Отбой: маршрут заблокирован | {Avg(r => r.FlankAbortBlocked)} | — |");
+            md.AppendLine($"| Отбой: игрок вплотную к точке | {Avg(r => r.FlankAbortNear)} | — |");
+            md.AppendLine($"| Отбой: игрок ушёл по пути (перенацелка не помогла) | {Avg(r => r.FlankAbortLeft)} | — |");
+            md.AppendLine($"| Отбой: ранен (HP<30%) | {Avg(r => r.FlankAbortWounded)} | {Avg(r => r.SortieEndWounded)} |");
+            md.AppendLine($"| Отбой: прочее | {Avg(r => r.FlankAbortOther)} | {Avg(r => r.SortieEndOther)} |");
+            md.AppendLine($"| Цель погибла | — | {Avg(r => r.SortieEndTargetDead)} |");
+            md.AppendLine($"| Цель ушла далеко | — | {Avg(r => r.SortieEndTargetFar)} |");
+            md.AppendLine($"| Раунд закончился раньше | {Avg(r => r.FlankRoundOver)} | {Avg(r => r.SortieRoundOver)} |");
+
+            md.AppendLine();
+            md.AppendLine("Причины срабатывания засад (всего за серию):");
+            md.AppendLine();
+            md.AppendLine("| Причина | Всего | За раунд |");
+            md.AppendLine("| --- | --- | --- |");
+            (string Name, Func<RoundStats, int> F)[] reasons =
+            {
+                ("игрок увидел засадника", r => r.AmbushSeen),
+                ("заметили в пути", r => r.AmbushSeenPath),
+                ("попали по засаднику", r => r.AmbushHit),
+                ("игрок подошёл ближе 9 м", r => r.AmbushNear),
+                ("игрок прошёл мимо", r => r.AmbushPassed),
+                ("залп напарника (B3г)", r => r.AmbushVolley),
+            };
+            foreach (var (name, f) in reasons)
+            {
+                var sum = roles.Sum(f);
+                md.AppendLine(string.Format(inv, "| {0} | {1} | {2:0.00} |", name, sum, sum / (double)n));
+            }
+            var ambSprung = roles.Sum(r => r.Ambushes);
+            var ambFired = roles.Sum(r => r.AmbushFired);
+            md.AppendLine();
+            md.AppendLine(string.Format(inv,
+                "Постановка засад (волна 3): отказов без прострела/точки {0}; точек на пути отхода (B3б) {1}; " +
+                "сработало и стреляло {2}/{3} ({4:0}%).",
+                roles.Sum(r => r.AmbushNoPoint), roles.Sum(r => r.AmbushRetreat),
+                ambFired, ambSprung, ambSprung > 0 ? 100.0 * ambFired / ambSprung : 0));
+            var w5w = roles.Sum(r => r.Win5Windows);
+            md.AppendLine(string.Format(inv,
+                "Амплитуда по 5-сек окнам (волна 4, C4): пик выстрелов в окне — среднее {0:0.0}, худшее {1}; " +
+                "пустых окон {2}/{3} ({4:0}%); пик попаданий в окне — среднее {5:0.0}.",
+                roles.Average(r => r.Win5MaxShots), roles.Max(r => r.Win5MaxShots),
+                roles.Sum(r => r.Win5Empty), w5w, w5w > 0 ? 100.0 * roles.Sum(r => r.Win5Empty) / w5w : 0,
+                roles.Average(r => r.Win5MaxHits)));
         }
 
         if (Stealth)

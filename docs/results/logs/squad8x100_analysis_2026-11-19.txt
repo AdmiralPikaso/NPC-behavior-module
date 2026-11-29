@@ -1,0 +1,137 @@
+Squad8 x100 per-round analysis (19.11.2026 csv). Shooter estimate uses NPC FireCooldown 0.8s (ActorBody.cs:49).
+engaged = seconds with >=1 fighter having clear line to player (Squad.cs:348-362); crossfire% = cross/engaged.
+
+=== Rush: n=100 wins=99 losses=1 draws=0
+--- all rounds: n=100
+  time: mean=23.3 med=22.5 min=14.3 max=39.1
+  squad shots=144.2 hits=24.9 acc=17.3% | bot shots=45.3 hits=16.8 acc=37.4%
+  deaths=1.3 dmgToPlayer=498.6 dmgToSquad=345.4 hpLeft=1.4
+  engaged=19.6s (85.2% of round) crossfire=37.1% | shots/engaged=7.45 -> ~5.96 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=1/100 | shots<50: 0/100, shots<100: 1/100, shots/engaged<1.0: 0/100
+--- wins only: n=99
+  time: mean=23.1 med=22.5 min=14.3 max=38.4
+  squad shots=143.9 hits=25.0 acc=17.4% | bot shots=44.9 hits=16.6 acc=36.9%
+  deaths=1.3 dmgToPlayer=500.0 dmgToSquad=340.8 hpLeft=0.0
+  engaged=19.5s (84.7% of round) crossfire=37.6% | shots/engaged=7.47 -> ~5.98 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=0/99 | shots<50: 0/99, shots<100: 1/99, shots/engaged<1.0: 0/99
+  win time buckets: <30s=89 30-60=10 60-90=0 >=90=0
+
+=== BoundingOverwatch: n=100 wins=97 losses=3 draws=0
+--- all rounds: n=100
+  time: mean=30.3 med=28.6 min=20.1 max=55.1
+  squad shots=145.7 hits=24.9 acc=17.1% | bot shots=58.7 hits=16.3 acc=27.7%
+  deaths=1.7 dmgToPlayer=498.8 dmgToSquad=328.8 hpLeft=1.2
+  engaged=25.5s (85.0% of round) crossfire=44.2% | shots/engaged=5.88 -> ~4.71 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=3/100 | shots<50: 0/100, shots<100: 1/100, shots/engaged<1.0: 0/100
+--- wins only: n=97
+  time: mean=29.6 med=28.6 min=20.1 max=47.3
+  squad shots=144.4 hits=25.0 acc=17.4% | bot shots=57.3 hits=15.6 acc=27.4%
+  deaths=1.5 dmgToPlayer=500.0 dmgToSquad=314.2 hpLeft=0.0
+  engaged=25.0s (83.5% of round) crossfire=44.7% | shots/engaged=5.92 -> ~4.74 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=0/97 | shots<50: 0/97, shots<100: 1/97, shots/engaged<1.0: 0/97
+  win time buckets: <30s=57 30-60=40 60-90=0 >=90=0
+
+=== Flank: n=100 wins=91 losses=9 draws=0
+--- all rounds: n=100
+  time: mean=41.7 med=38.5 min=19.2 max=80.7
+  squad shots=128.7 hits=24.5 acc=19.0% | bot shots=78.9 hits=20.4 acc=25.9%
+  deaths=2.5 dmgToPlayer=490.6 dmgToSquad=409.6 hpLeft=9.4
+  engaged=35.4s (84.4% of round) crossfire=45.2% | shots/engaged=3.88 -> ~3.10 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=9/100 | shots<50: 0/100, shots<100: 12/100, shots/engaged<1.0: 0/100
+--- wins only: n=91
+  time: mean=38.9 med=36.9 min=19.2 max=71.7
+  squad shots=128.9 hits=25.0 acc=19.4% | bot shots=73.8 hits=18.5 acc=25.0%
+  deaths=1.9 dmgToPlayer=500.0 dmgToSquad=371.0 hpLeft=0.0
+  engaged=33.7s (86.5% of round) crossfire=47.3% | shots/engaged=4.02 -> ~3.22 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=0/91 | shots<50: 0/91, shots<100: 11/91, shots/engaged<1.0: 0/91
+  win time buckets: <30s=31 30-60=51 60-90=9 >=90=0
+
+=== DefensiveCover: n=100 wins=99 losses=1 draws=0
+--- all rounds: n=100
+  time: mean=33.8 med=31.7 min=16.7 max=79.8
+  squad shots=145.4 hits=25.0 acc=17.2% | bot shots=63.1 hits=16.4 acc=26.0%
+  deaths=1.6 dmgToPlayer=499.4 dmgToSquad=329.4 hpLeft=0.6
+  engaged=26.9s (79.1% of round) crossfire=33.9% | shots/engaged=5.66 -> ~4.52 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=1/100 | shots<50: 0/100, shots<100: 3/100, shots/engaged<1.0: 0/100
+--- wins only: n=99
+  time: mean=33.3 med=31.7 min=16.7 max=62.9
+  squad shots=145.1 hits=25.0 acc=17.2% | bot shots=62.4 hits=16.2 acc=26.1%
+  deaths=1.6 dmgToPlayer=500.0 dmgToSquad=324.6 hpLeft=0.0
+  engaged=26.6s (80.7% of round) crossfire=34.0% | shots/engaged=5.68 -> ~4.54 shooters
+  flanks=0.00 ambushes=0.00 sorties=0.00
+  wipe(deaths=8)=0/99 | shots<50: 0/99, shots<100: 3/99, shots/engaged<1.0: 0/99
+  win time buckets: <30s=38 30-60=60 60-90=1 >=90=0
+
+=== Roles: n=100 wins=36 losses=48 draws=16
+--- all rounds: n=100
+  time: mean=94.9 med=97.3 min=29.0 max=120.0
+  squad shots=156.1 hits=20.5 acc=13.1% | bot shots=155.3 hits=35.0 acc=22.6%
+  deaths=6.3 dmgToPlayer=409.6 dmgToSquad=700.8 hpLeft=90.4
+  engaged=61.2s (64.4% of round) crossfire=25.0% | shots/engaged=2.58 -> ~2.06 shooters
+  flanks=2.39 ambushes=2.41 sorties=1.64
+  wipe(deaths=8)=48/100 | shots<50: 0/100, shots<100: 1/100, shots/engaged<1.0: 0/100
+--- wins only: n=36
+  time: mean=73.3 med=71.9 min=29.0 max=103.5
+  squad shots=148.7 hits=25.0 acc=16.8% | bot shots=128.6 hits=27.2 acc=21.1%
+  deaths=3.8 dmgToPlayer=500.0 dmgToSquad=544.4 hpLeft=0.0
+  engaged=54.5s (74.7% of round) crossfire=34.4% | shots/engaged=2.76 -> ~2.21 shooters
+  flanks=2.28 ambushes=2.44 sorties=1.56
+  wipe(deaths=8)=0/36 | shots<50: 0/36, shots<100: 1/36, shots/engaged<1.0: 0/36
+  win time buckets: <30s=1 30-60=9 60-90=18 >=90=8
+
+=== ROLES breakdown by outcome ===
+--- Roles wins: n=36
+  time: mean=73.3 med=71.9 min=29.0 max=103.5
+  squad shots=148.7 hits=25.0 acc=16.8% | bot shots=128.6 hits=27.2 acc=21.1%
+  deaths=3.8 dmgToPlayer=500.0 dmgToSquad=544.4 hpLeft=0.0
+  engaged=54.5s (74.7% of round) crossfire=34.4% | shots/engaged=2.76 -> ~2.21 shooters
+  flanks=2.28 ambushes=2.44 sorties=1.56
+  wipe(deaths=8)=0/36 | shots<50: 0/36, shots<100: 1/36, shots/engaged<1.0: 0/36
+--- Roles losses: n=48
+  time: mean=102.7 med=102.3 min=82.0 max=118.9
+  squad shots=156.0 hits=17.4 acc=11.2% | bot shots=165.2 hits=40.0 acc=24.2%
+  deaths=8.0 dmgToPlayer=348.8 dmgToSquad=800.0 hpLeft=151.3
+  engaged=62.5s (60.6% of round) crossfire=20.5% | shots/engaged=2.50 -> ~2.00 shooters
+  flanks=2.29 ambushes=2.42 sorties=1.65
+  wipe(deaths=8)=48/48 | shots<50: 0/48, shots<100: 0/48, shots/engaged<1.0: 0/48
+--- Roles draws: n=16
+  time: mean=120.0 med=120.0 min=120.0 max=120.0
+  squad shots=172.8 hits=19.4 acc=11.2% | bot shots=185.3 hits=37.6 acc=20.3%
+  deaths=6.7 dmgToPlayer=388.8 dmgToSquad=755.0 hpLeft=111.3
+  engaged=72.5s (60.4% of round) crossfire=20.9% | shots/engaged=2.39 -> ~1.92 shooters
+  flanks=2.94 ambushes=2.31 sorties=1.81
+  wipe(deaths=8)=0/16 | shots<50: 0/16, shots<100: 0/16, shots/engaged<1.0: 0/16
+
+Roles extra:
+  losses with time>=110s: 14/48; losses deaths/time=0.08 deaths/s; wins deaths/time=0.05
+  draws: hpLeft min=20.0 max=300.0; deaths min=5.0 max=7.0; dmgToPlayer min=200.0 max=480.0
+  draws with deaths>=7: 12/16
+  squad DPS on bot (dmgP/engaged): wins=9.17 losses=5.58 draws=5.36; bot DPS (dmgS/time): wins=7.43 losses=7.79 draws=6.29
+  Roles win rate by ambushes:
+    ambushes=0: 0/1 wins (0.0%)
+    ambushes=1: 2/6 wins (33.3%)
+    ambushes=2: 21/51 wins (41.2%)
+    ambushes=3+: 13/42 wins (31.0%)
+  Roles win rate by flanks:
+    flanks=0: 1/2 wins (50.0%)
+    flanks=1: 6/18 wins (33.3%)
+    flanks=2: 18/37 wins (48.6%)
+    flanks=3+: 11/43 wins (25.6%)
+  Roles win rate by sorties:
+    sorties=0: 0/2 wins (0.0%)
+    sorties=1: 18/43 wins (41.9%)
+    sorties=2+: 18/55 wins (32.7%)
+
+merged csv rows: 500
+  Rush: 100
+  BoundingOverwatch: 100
+  Flank: 100
+  DefensiveCover: 100
+  Roles: 100

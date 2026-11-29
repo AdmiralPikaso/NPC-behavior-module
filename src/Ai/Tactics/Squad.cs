@@ -45,6 +45,16 @@ public sealed record Order
     /// стреляет на ходу. Перекрывает <see cref="HideWhenHit"/>.
     /// </summary>
     public bool Push { get; init; }
+    /// <summary>
+    /// Мягкий гейт прикрытия (B1, тактика «Роли»): боец стреляет и без права огня отряда, но с пониженной
+    /// точностью (<see cref="SupportAccuracy"/>) и темпом (<see cref="SupportRate"/>). Право гейта приоритетно:
+    /// получив его, боец стреляет в полную силу; самооборона тоже в полную силу.
+    /// </summary>
+    public bool SupportFire { get; init; }
+    /// <summary>Множитель точности прикрывающего огня без права гейта.</summary>
+    public float SupportAccuracy { get; init; } = 1f;
+    /// <summary>Множитель темпа прикрывающего огня без права гейта (0,5 — вдвое реже).</summary>
+    public float SupportRate { get; init; } = 1f;
 }
 
 /// <summary>Отрядная тактика: по состоянию боя раздаёт приказы бойцам.</summary>

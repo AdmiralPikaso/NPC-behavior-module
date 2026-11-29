@@ -35,6 +35,8 @@ public sealed class CombatOrderAction : NpcAction
     private float _sinceHit = 99f;
     private float _sinceShotAt = 99f;
     private float _exposedFor;
+    /// <summary>Остаток удлинённой перезарядки прикрывающего огня (B1, темп × SupportRate).</summary>
+    private float _supportLeft;
 
     // выглядывание
     private Peek _peek = Peek.Hidden;
@@ -107,6 +109,7 @@ public sealed class CombatOrderAction : NpcAction
         _order = _squad.OrderFor(npc);
         _sinceHit += dt;
         _sinceShotAt += dt;
+        _supportLeft -= dt;
         var target = _squad.Target;
         if (target.IsDead)
         {
@@ -231,8 +234,11 @@ public sealed class CombatOrderAction : NpcAction
         aimPart = _squad.AimPartFor(npc); // после смены стойки ствол на другой высоте
 
         // ───── огонь ─────
-        // токены огня (настройка сложности): по приказу одновременно стреляют не больше Squad.MaxShooters
-        var fireAllowed = SelfDefense || (_order.FireAllowed && _squad.MayShoot(npc));
+        // токены огня (настройка сложности): по приказу одновременно стреляют не больше Squad.MaxShooters;
+        // мягкий гейт прикрытия (B1): приказ SupportFire разрешает огонь без права гейта с понижающими множителями
+        var gated = !SelfDefense && _order.FireAllowed && _squad.MayShoot(npc);
+        var support = _order.SupportFire && !gated && !SelfDefense;
+        var fireAllowed = SelfDefense || (_order.FireAllowed && (gated || _order.SupportFire));
         var fireOnMove = _order.FireWhileMoving || SelfDefense || _evadeTo is not null || _peek != Peek.Hidden;
         var mayFire = fireAllowed && aimPart is not null && (!moving || fireOnMove);
         var near = dist < 22f;
@@ -260,11 +266,11 @@ public sealed class CombatOrderAction : NpcAction
         else if (aimPart is not null || moving)
             NoShotTime = 0f;
 
-        if (mayFire && npc.CanFire && npc.IsFacing(target.GlobalPosition, 12f))
+        if (mayFire && npc.CanFire && npc.IsFacing(target.GlobalPosition, 12f) && (!support || _supportLeft <= 0f))
         {
             var odds = AccuracyModel.Evaluate(world, npc, target, _aimTime, moving);
             // первый выстрел после обнаружения — предупредительный промах
-            var chance = odds.Chance * (Suppressed ? SuppressedAccuracy : 1f);
+            var chance = odds.Chance * (Suppressed ? SuppressedAccuracy : 1f) * (support ? _order.SupportAccuracy : 1f);
             var hit = _warningShotDone && _squad.Rng.NextDouble() < chance;
             _warningShotDone = true;
             npc.Fire(AccuracyModel.AimPoint(_squad.Rng, npc, target, hit, aimPart));
@@ -272,6 +278,13 @@ public sealed class CombatOrderAction : NpcAction
             CombatStats.Shots++;
             if (SelfDefense && !_order.FireAllowed)
                 CombatStats.SelfDefenseShots++;
+            if (support)
+            {
+                _supportLeft = npc.FireCooldown / Mathf.Max(0.05f, _order.SupportRate);
+                CombatStats.SupportShots++;
+                if (hit)
+                    CombatStats.SupportHits++;
+            }
             if (_peek == Peek.Up)
                 _peekUp = Mathf.Min(_peekUp, 0.25f); // выстрелил — скоро назад
         }
@@ -460,6 +473,8 @@ public sealed class CombatOrderAction : NpcAction
 public static class CombatStats
 {
     public static int PeekUp, PeekSide, Shots, SelfDefenseShots, Evades;
+    /// <summary>Выстрелы и попадания прикрывающего огня без права гейта (B1, приказ SupportFire).</summary>
+    public static int SupportShots, SupportHits;
     /// <summary>Боец-секунды в бою и из них — стоит на месте на виду у цели, не выглядывая и не отбиваясь.</summary>
     public static float FighterTime, OpenStillTime;
     /// <summary>Боец-секунды: стоит ближе 1.6 м к своему (толпятся); идёт в обход, но ближе к цели, чем приказано.</summary>
@@ -467,7 +482,7 @@ public static class CombatStats
 
     public static void Reset()
     {
-        PeekUp = PeekSide = Shots = SelfDefenseShots = Evades = 0;
+        PeekUp = PeekSide = Shots = SelfDefenseShots = Evades = SupportShots = SupportHits = 0;
         FighterTime = OpenStillTime = CrowdTime = TooCloseTime = 0f;
     }
 }

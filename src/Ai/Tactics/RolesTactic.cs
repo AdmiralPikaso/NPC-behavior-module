@@ -39,26 +39,43 @@ public sealed record EncounterParams
     public int Engagers { get; init; } = 2;
     /// <summary>Сколько бойцов ждут в засаде на пути отхода игрока (ambushers).</summary>
     public int Ambushers { get; init; } = 1;
-    /// <summary>Пауза перед заменой выбывшего давящего, с.</summary>
-    public float EngagerReplacementDelay { get; init; } = 6f;
+    /// <summary>Пауза перед заменой выбывшего давящего, с (B8: при гибели двух восполняются сразу оба).</summary>
+    public float EngagerReplacementDelay { get; init; } = 3f;
     /// <summary>Сколько бойцов стреляют одновременно: не меньше и не больше.</summary>
     public int MinShooters { get; init; } = 2;
     public int MaxShooters { get; init; } = 3;
     /// <summary>Сколько секунд стрелок держит право огня до «перезарядки» (если его есть кому сменить).</summary>
     public float ShooterHoldTime { get; init; } = 4f;
-    /// <summary>Пауза стрелка после того, как он отдал право огня, с.</summary>
-    public float ShooterRestTime { get; init; } = 1.5f;
+    /// <summary>Пауза стрелка после того, как он отдал право огня, с (B5: было 1,5).</summary>
+    public float ShooterRestTime { get; init; } = 0.8f;
+    /// <summary>B1: множитель точности прикрывающего огня без права гейта (приказ «Давящий: прикрывает»).</summary>
+    public float SupportAccuracy { get; init; } = 0.5f;
+    /// <summary>B1: множитель темпа прикрывающего огня без права гейта (0,5 — вдвое реже).</summary>
+    public float SupportRate { get; init; } = 0.5f;
+    /// <summary>B5: задержка отдачи права огня после попадания по стрелку, с; право сохраняется, пока нет замены лучше.</summary>
+    public float HitReleaseDelay { get; init; } = 1f;
+    /// <summary>B4: сколько секунд фланговый имеет приоритет права огня по прибытии на точку.</summary>
+    public float FlankFirePriorityTime { get; init; } = 3f;
+    /// <summary>B4: отбой вылазки при HP смельчака ниже этой доли (модель фланга, 0 смертей).</summary>
+    public float SortieAbortHealth { get; init; } = 0.3f;
+    /// <summary>B7: суммарный NoShotTime бойцов с приказом «огонь» выше этого — форсировать обход/вылазку.</summary>
+    public float PressureNoShotSum { get; init; } = 8f;
+    /// <summary>B2: защитник получает приоритет права огня, когда цель ближе этого и есть линия выстрела.</summary>
+    public float DefenderPriorityRange { get; init; } = 14f;
     /// <summary>Игрок сидит на месте дольше этого — отряд давит: фланговый или смельчак (wait-to-flank-time).</summary>
     public float CampTime { get; init; } = 6f;
     /// <summary>Игрок сместился дальше этого — таймер сидения сбрасывается (move-…-distance-reset), м.</summary>
     public float CampResetDistance { get; init; } = 6f;
     /// <summary>Минимальная оценка маршрута обхода 0..1 (доля пути, скрытая от игрока). Ниже — обхода нет.</summary>
     public float MinFlankPathRating { get; init; } = 0.3f;
-    /// <summary>На каком расстоянии от игрока ставится засада, м.</summary>
-    public float AmbushDistance { get; init; } = 12f;
     /// <summary>Игрок подошёл ближе этого к засаде — она срабатывает, м.</summary>
     public float AmbushTriggerDistance { get; init; } = 9f;
-    /// <summary>Ближе этого к игроку давящие укрытий не берут, м.</summary>
+    /// <summary>Волна 3: сколько секунд засадник бьёт после срабатывания, оставаясь засадником (было 6).
+    /// Волна 4: ветка укорочения отклонена — ep10 = 30/7/63 вне зоны, ep8 = 44/5/51 в зоне, но точность
+    /// защитника 11,0% (&lt;12%) и C5 падает (1,11→1,00); канон остаётся 12 с.</summary>
+    public float AmbushEpisodeTime { get; init; } = 12f;
+    /// <summary>Ближе этого к игроку давящие укрытий не берут, м. Волна 3 итерация 3: тест 7 м отклонён
+    /// (винрейт 35/2/63 вне зоны, потери 6,7/р, темп/DPS без роста) — откат к 8 м.</summary>
     public float EngageStopLine { get; init; } = 8f;
     /// <summary>Дальняя граница полосы, в которой давящий держит укрытие, м.</summary>
     public float EngageMaxRange { get; init; } = 13f;
@@ -111,8 +128,57 @@ public sealed class RolesTactic : PeriodicTactic
     /// <summary>Сколько обходов начато за раунд (для отчёта).</summary>
     public static int FlanksStarted;
 
-    private enum Role { Engager, Ambusher, Defender }
+    public enum Role { Engager, Ambusher, Defender }
     private enum LostCheck { None, Full }
+
+    /// <summary>
+    /// Счётчики по ролям за раунд (B10: инструментация, боевую логику не меняет). Живут на экземпляре
+    /// тактики: каждый раунд создаёт новую тактику (<see cref="TacticFactory"/>), отдельный сброс не нужен.
+    /// Индексы массивов — <see cref="Role"/>: давящий, засадник, защитник.
+    /// </summary>
+    public sealed class RoleCounters
+    {
+        /// <summary>Боец-секунды участия в бою: такт планирования на каждого живого бойца с ролью.</summary>
+        public readonly float[] FighterTime = new float[3];
+        /// <summary>Секунды с правом огня; сэмпл раз в такт планирования (покрывает все пути отзыва права).</summary>
+        public readonly float[] GateTime = new float[3];
+        public readonly int[] Shots = new int[3];
+        /// <summary>Попадания по игроку.</summary>
+        public readonly int[] Hits = new int[3];
+        /// <summary>Попадания, полученные бойцом.</summary>
+        public readonly int[] HitsTaken = new int[3];
+        public readonly int[] Deaths = new int[3];
+        /// <summary>Сумма дистанций выстрелов (м): средняя = ShotDist/Shots — проверка «дальних выстрелов» защитника (B2).</summary>
+        public readonly float[] ShotDist = new float[3];
+
+        // исходы обходов: сумма исходов = числу начатых; «дошёл» и «стрелял» — независимые отметки
+        public int FlankArrived, FlankFired, FlankDied;
+        public int FlankEndTime, FlankEndRange, FlankEndLost, FlankEndWounded;
+        public int FlankAbortTimeout, FlankAbortBlocked, FlankAbortNear, FlankAbortLeft, FlankAbortWounded, FlankAbortOther;
+        public int FlankRoundOver;
+
+        // исходы вылазок
+        public int SortieFired, SortieDied;
+        public int SortieEndTargetDead, SortieEndWounded, SortieEndTargetFar, SortieEndOther, SortieRoundOver;
+        /// <summary>B4: гибель прикрывающего напарника смельчака (цена парной вылазки).</summary>
+        public int SortiePartnerDied;
+
+        // причины срабатывания засад
+        public int AmbushSeen, AmbushSeenPath, AmbushHit, AmbushNear, AmbushPassed;
+        /// <summary>B3г: срабатываний «залп напарника» (синхронно с другим засадником).</summary>
+        public int AmbushVolley;
+        /// <summary>B3в: отказов от постановки точки (нет укрытия с прострелом/скрытым маршрутом).</summary>
+        public int AmbushNoPoint;
+        /// <summary>B3б: точек поставлено на путь отхода игрока.</summary>
+        public int AmbushRetreat;
+        /// <summary>B3: сработавших засад, где засадник стрелял (успешные).</summary>
+        public int AmbushFired;
+
+        /// <summary>B7: запусков давления по суммарному NoShotTime (без таймера кемперства).</summary>
+        public int PressureByNoShot;
+    }
+
+    public RoleCounters Counters { get; } = new();
 
     private EncounterParams P = new();
 
@@ -123,7 +189,6 @@ public sealed class RolesTactic : PeriodicTactic
 
     /// <summary>Сколько засад сработало за раунд (для отчёта).</summary>
     public static int AmbushesSprung;
-    private const float AmbushFireTime = 6f;
     private const float AmbushCooldown = 15f;
 
     /// <summary>Засада одного засадника: точка сбоку от пути игрока к давящим и её состояние.</summary>
@@ -141,6 +206,10 @@ public sealed class RolesTactic : PeriodicTactic
         public float SprungAt;
         public string Reason = "";
         public float LastHp = -1f;
+        /// <summary>B3б: точка поставлена на путь отхода игрока (а не на линию к давящим).</summary>
+        public bool Retreat;
+        /// <summary>B3: засадник стрелял после срабатывания («успешная» засада).</summary>
+        public bool Fired;
     }
 
     private readonly Dictionary<NpcAgent, AmbushState> _amb = new();
@@ -160,7 +229,13 @@ public sealed class RolesTactic : PeriodicTactic
     private Vector3 _flankDest;
     private float _flankStartedAt;
     private float _flankArrivedAt = -1f;
+    private bool _flankFired;
+    /// <summary>B4: одна перенацелка обхода за эпизод, если игрок ушёл от точки по пути.</summary>
+    private bool _flankRetargeted;
     private NpcAgent? _brave;
+    /// <summary>B4: напарник смельчака, прикрывает штурм через мягкий гейт.</summary>
+    private NpcAgent? _bravePartner;
+    private bool _sortieFired;
     private float _braveAbortFar = BraveLayer.AbortDistance;
     private readonly AssaultRun _assault = new(push: true); // вылазка — штурм до конца
 
@@ -169,6 +244,8 @@ public sealed class RolesTactic : PeriodicTactic
     private readonly Dictionary<NpcAgent, float> _shooterSince = new();
     private readonly Dictionary<NpcAgent, float> _shooterRestUntil = new();
     private readonly Dictionary<NpcAgent, float> _lastHp = new();
+    /// <summary>B5: срок отложенной отдачи права огня после попадания (пока ждёт — право сохраняется).</summary>
+    private readonly Dictionary<NpcAgent, float> _hitReleaseAt = new();
 
     // огонь игрока и удержание точек
     private Squad? _sq;
@@ -211,6 +288,7 @@ public sealed class RolesTactic : PeriodicTactic
         _shooterSince.Clear();
         _shooterRestUntil.Clear();
         _lastHp.Clear();
+        _hitReleaseAt.Clear();
         _playerShotAt = -99f;
         _hpSeen.Clear();
         _hitAt.Clear();
@@ -227,13 +305,104 @@ public sealed class RolesTactic : PeriodicTactic
         _preferFlank = true;
         _flanker = null;
         _flankArrivedAt = -1f;
+        _flankFired = false;
+        _flankRetargeted = false;
         _brave = null;
+        _bravePartner = null;
+        _sortieFired = false;
         s.ShooterGate = MayShoot;
         Assign(s, s.Fighters.ToList());
         base.Begin(s);
     }
 
     private bool MayShoot(NpcAgent m) => _shooters.Contains(m);
+
+    // ───────────── счётчики по ролям (B10, только для отчёта) ─────────────
+
+    /// <summary>Роль бойца сейчас; null — боец без роли. Для атрибуции событий в отчёте арены.</summary>
+    public Role? RoleOf(NpcAgent m) => _role.TryGetValue(m, out var r) ? r : null;
+
+    /// <summary>Выстрел бойца: счётчик по роли, дистанция выстрела и отметка «стрелял» для обхода/вылазки.</summary>
+    public void NoteShot(NpcAgent m, float distToTarget)
+    {
+        if (RoleOf(m) is { } r)
+        {
+            Counters.Shots[(int)r]++;
+            Counters.ShotDist[(int)r] += distToTarget;
+        }
+        if (m == _flanker)
+            _flankFired = true;
+        if (m == _brave)
+            _sortieFired = true;
+        if (_amb.TryGetValue(m, out var ast) && ast.Sprung)
+            ast.Fired = true; // B3: успешная засада — стрелял после срабатывания
+    }
+
+    /// <summary>Попадание бойца по игроку.</summary>
+    public void NoteHit(NpcAgent m)
+    {
+        if (RoleOf(m) is { } r)
+            Counters.Hits[(int)r]++;
+    }
+
+    /// <summary>Попадание по бойцу.</summary>
+    public void NoteHitTaken(NpcAgent m)
+    {
+        if (RoleOf(m) is { } r)
+            Counters.HitsTaken[(int)r]++;
+    }
+
+    /// <summary>Гибель бойца: счётчик по роли и отметка «погиб» для обхода/вылазки.</summary>
+    public void NoteDeath(NpcAgent m)
+    {
+        if (RoleOf(m) is { } r)
+            Counters.Deaths[(int)r]++;
+        if (m == _flanker)
+            Counters.FlankDied++;
+        if (m == _brave)
+            Counters.SortieDied++;
+        if (m == _bravePartner)
+            Counters.SortiePartnerDied++;
+        // B3: сработавшая засада, которая стреляла и погибла до конца эпизода — засчитываем успех здесь
+        if (_amb.TryGetValue(m, out var ast) && ast.Sprung && ast.Fired)
+            Counters.AmbushFired++;
+    }
+
+    /// <summary>
+    /// Закрыть незавершённые обход/вылазку в конце раунда: отчёт считает исход каждого эпизода.
+    /// Вызывается из арены до снятия счётчиков; на бой не влияет (раунд уже закончен).
+    /// </summary>
+    public void CloseEpisodes()
+    {
+        if (_flanker is { } f)
+        {
+            if (_flankFired)
+                Counters.FlankFired++;
+            if (_flankArrivedAt >= 0f)
+                Counters.FlankArrived++;
+            if (!f.IsDead) // гибель уже отмечена в NoteDeath
+                Counters.FlankRoundOver++;
+            _flanker = null;
+        }
+        if (_brave is { } b)
+        {
+            if (_sortieFired)
+                Counters.SortieFired++;
+            if (!b.IsDead)
+            {
+                if (_sq is { } s && s.Target.IsDead)
+                    Counters.SortieEndTargetDead++;
+                else
+                    Counters.SortieRoundOver++;
+            }
+            _brave = null;
+        }
+        _bravePartner = null;
+        // B3: сработавшие засады, которые стреляли и ещё сидят в эпизоде на конец раунда
+        foreach (var (x, ast) in _amb)
+            if (!x.IsDead && ast.Sprung && ast.Fired)
+                Counters.AmbushFired++;
+    }
 
     // ───────────── раздача ролей ─────────────
 
@@ -334,12 +503,15 @@ public sealed class RolesTactic : PeriodicTactic
             _post.Remove(m);
             _amb.Remove(m);
             _shooters.Remove(m);
+            _hitReleaseAt.Remove(m);
             Forget(m);
         }
         if (_flanker is { } f && !_role.ContainsKey(f))
             EndFlank(s, rest: true);
         if (_brave is { } b && !_role.ContainsKey(b))
             EndSortie(s);
+        if (_bravePartner is { } p && !_role.ContainsKey(p))
+            _bravePartner = null; // напарник выбыл — смельчак продолжает один
 
         var useMins = MinimumsApply(alive.Count);
         // новички (в стелсе бойцы поднимают тревогу по одному)
@@ -375,17 +547,25 @@ public sealed class RolesTactic : PeriodicTactic
                 SetRole(s, m, Role.Defender, h);
             }
 
-        // давящего заменяют с задержкой и по одному: засадником, потом защитником сверх минимума
-        if (CountOf(Role.Engager) < P.Engagers && s.Time >= _replaceAt)
+        // давящего заменяют с задержкой и по одному; B8: выбыли сразу двое — восполнить обоих за такт.
+        // Волна 3: очередь пополнения — сначала избыточные защитники боковых площадок (Min=0), потом
+        // сверх минимума у ворот; засадник — последний резерв (иначе конверсия гасит засады за ~20 с)
+        var deficit = P.Engagers - CountOf(Role.Engager);
+        if (deficit > 0 && (deficit >= 2 || s.Time >= _replaceAt))
         {
-            var m = Free(Role.Ambusher).OrderBy(x => EngagerCost(s, x)).FirstOrDefault()
-                    ?? Free(Role.Defender).Where(x => CountAt(_post[x]) > _post[x].Min)
-                        .OrderBy(x => EngagerCost(s, x)).FirstOrDefault();
-            if (m is not null)
+            var take = deficit >= 2 ? 2 : 1;
+            for (var i = 0; i < take; i++)
             {
+                var m = Free(Role.Defender).Where(x => _post[x].Min == 0)
+                            .OrderBy(x => EngagerCost(s, x)).FirstOrDefault()
+                        ?? Free(Role.Defender).Where(x => CountAt(_post[x]) > _post[x].Min)
+                            .OrderBy(x => EngagerCost(s, x)).FirstOrDefault()
+                        ?? Free(Role.Ambusher).OrderBy(x => EngagerCost(s, x)).FirstOrDefault();
+                if (m is null)
+                    break;
                 SetRole(s, m, Role.Engager);
-                _replaceAt = s.Time + P.EngagerReplacementDelay;
             }
+            _replaceAt = s.Time + P.EngagerReplacementDelay;
         }
 
         // засадник после срабатывания стал давящим; через паузу лишнего давящего снова сажают в засаду
@@ -398,9 +578,10 @@ public sealed class RolesTactic : PeriodicTactic
         }
     }
 
-    /// <summary>Бойцы с этой ролью, которых можно переназначить (не на обходе и не на штурме).</summary>
+    /// <summary>Бойцы с этой ролью, которых можно переназначить (не на обходе, не на штурме и не напарники).</summary>
     private IEnumerable<NpcAgent> Free(Role r) =>
-        _role.Where(kv => kv.Value == r && !kv.Key.IsDead && kv.Key != _flanker && kv.Key != _brave).Select(kv => kv.Key);
+        _role.Where(kv => kv.Value == r && !kv.Key.IsDead && kv.Key != _flanker && kv.Key != _brave
+                          && kv.Key != _bravePartner).Select(kv => kv.Key);
 
     // ───────────── план ─────────────
 
@@ -424,13 +605,21 @@ public sealed class RolesTactic : PeriodicTactic
             return;
         TrackHits(s, alive);
         Maintain(s, alive);
+        // B10: боец-секунды по ролям и секунды с правом огня (сэмпл раз в такт планирования)
+        foreach (var m in alive)
+            if (_role.TryGetValue(m, out var r))
+            {
+                Counters.FighterTime[(int)r] += Period;
+                if (_shooters.Contains(m))
+                    Counters.GateTime[(int)r] += Period;
+            }
         var front = Front(s);
 
         UpdatePressure(s, alive, front);
 
         // давящие перебегают по одному: пока один бежит, остальные прикрывают
         var engagers = alive.Where(m => _role.GetValueOrDefault(m) == Role.Engager && m != _flanker && m != _brave
-                                        && !s.Brave.IsOut(m)).ToList();
+                                        && m != _bravePartner && !s.Brave.IsOut(m)).ToList();
         var someoneMoving = engagers.Any(m => _spot.TryGetValue(m, out var p) && !TacticUtil.Arrived(m, p));
         var covering = someoneMoving || _brave is not null || s.Brave.Active;
         foreach (var m in engagers.OrderBy(m => TacticUtil.DistToTarget(s, m)))
@@ -438,7 +627,7 @@ public sealed class RolesTactic : PeriodicTactic
 
         foreach (var m in alive)
         {
-            if (m == _flanker || m == _brave || s.Brave.IsOut(m))
+            if (m == _flanker || m == _brave || m == _bravePartner || s.Brave.IsOut(m))
                 continue;
             switch (_role.GetValueOrDefault(m))
             {
@@ -457,6 +646,14 @@ public sealed class RolesTactic : PeriodicTactic
         {
             var order = _assault.Next(s, b, Period, "Смельчак");
             Give(s, b, order);
+            // B4: напарник идёт за смельчаком и прикрывает штурм через мягкий гейт (вблизи — самооборона в полную)
+            if (_bravePartner is { } p && !p.IsDead)
+                Give(s, p, new Order
+                {
+                    Role = "Смельчак: прикрывает", Destination = order.Destination ?? b.GlobalPosition,
+                    Stance = Stance.Peek, FireWhileMoving = true, PeekTime = 1.2f, PeekPause = 0.4f,
+                    SupportFire = true, SupportAccuracy = P.SupportAccuracy, SupportRate = P.SupportRate,
+                });
         }
 
         UpdateShooters(s, alive);
@@ -527,6 +724,10 @@ public sealed class RolesTactic : PeriodicTactic
             Role = !there ? "Давящий: перебежка" : supporting ? "Давящий: прикрывает" : "Давящий: огонь",
             Destination = spot, Stance = Stance.Peek, FireWhileMoving = true, KeepAway = P.EngageStopLine,
             PeekTime = supporting ? 1.4f : 1.0f, PeekPause = supporting ? 0.3f : 0.6f,
+            // B1: прикрывающий стреляет без права гейта с пониженной точностью и темпом; право гейта — в полную силу.
+            // Волна 1, итерация 3: возврат к приказу «прикрывает» — расширение на всех давящих на позиции (итерация 2)
+            // прироста не дало: огонь с позиции лимитирован выглядыванием под подавлением, а не флагом приказа.
+            SupportFire = supporting, SupportAccuracy = P.SupportAccuracy, SupportRate = P.SupportRate,
         });
         return !there;
     }
@@ -538,7 +739,9 @@ public sealed class RolesTactic : PeriodicTactic
             return;
         var w = new PositionWeights
         {
-            Cover = 3f, LineOfFire = 2f, Range = 0.5f, MinRange = 8f, MaxRange = 22f, Travel = 1.5f, Spacing = 2f,
+            // B2 (волна 2): укрытие внутри позиции, но не дальше 18 м от игрока — дальние выстрелы (19+ м)
+            // давали защитнику худшую точность; удержание области первично (allow = h.Contains)
+            Cover = 3f, LineOfFire = 2f, Range = 0.5f, MinRange = 8f, MaxRange = 18f, Travel = 1.5f, Spacing = 2f,
             RequireCover = true, RequireShot = true, RequireOwnSide = true,
         };
         // Только точки укрытий внутри области и с дальней от игрока стороны препятствия (RequireOwnSide).
@@ -720,11 +923,14 @@ public sealed class RolesTactic : PeriodicTactic
     }
 
     /// <summary>
-    /// Засада «сбоку от пути». Игрок идёт к давящим, значит его путь — отрезок от игрока к их центру.
-    /// Засадник заранее и скрытно садится в укрытие сбоку от этого отрезка, впереди игрока, и не двигается,
-    /// пока игрок не придёт. Срабатывает: игрок рядом, увидел засадника, попал по нему или прошёл мимо.
-    /// После срабатывания засадник <see cref="AmbushFireTime"/> с бьёт из укрытия с приоритетом права огня,
-    /// затем навсегда становится давящим; нового засадника не назначают <see cref="AmbushCooldown"/> с.
+    /// Засада «сбоку от пути». Игрок идёт к давящим, значит его путь — отрезок от игрока к их центру;
+    /// B3б: точка ставится и на путь отхода игрока (назад, к его тылу). Засадник заранее и скрытно садится
+    /// в укрытие с прострелом (B3в: <see cref="TacticalWorld.PeekSpot"/> обязателен) и не двигается, пока
+    /// игрок не придёт. Срабатывает: игрок рядом, увидел засадника, попал по нему или прошёл мимо.
+    /// B3г: при срабатывании второй засадник (жив, с линией огня) срабатывает синхронно — залп пары.
+    /// После срабатывания засадник <see cref="EncounterParams.AmbushEpisodeTime"/> с бьёт из укрытия
+    /// с приоритетом права огня, оставаясь засадником, затем становится давящим; нового засадника
+    /// не назначают <see cref="AmbushCooldown"/> с.
     /// </summary>
     private void Ambush(Squad s, NpcAgent m)
     {
@@ -736,8 +942,10 @@ public sealed class RolesTactic : PeriodicTactic
 
         if (a.Sprung)
         {
-            if (s.Time - a.SprungAt > AmbushFireTime)
+            if (s.Time - a.SprungAt > P.AmbushEpisodeTime)
             {
+                if (a.Fired)
+                    Counters.AmbushFired++; // B3: эпизод завершён, засадник стрелял
                 _noAmbusherUntil = s.Time + AmbushCooldown;
                 SetRole(s, m, Role.Engager);
                 Engage(s, m, true, true);
@@ -756,7 +964,10 @@ public sealed class RolesTactic : PeriodicTactic
             {
                 a.Spot = ChooseAmbush(s, m, a, false, null) ?? ChooseAmbush(s, m, a, true, null);
                 if (a.Spot is null)
+                {
                     a.RetryAt = s.Time + 2f;
+                    Counters.AmbushNoPoint++; // B3в: подходящей точки нет — явный давящий, не статуя
+                }
                 else
                 {
                     Forget(m);
@@ -797,7 +1008,26 @@ public sealed class RolesTactic : PeriodicTactic
             if (!there)
                 a.Spot = NearestCorrectCover(s, m, null, 8f) ?? m.GlobalPosition; // раскрыт в пути: бьёт из ближайшего укрытия
             AmbushesSprung++;
+            if (why == "игрок увидел") Counters.AmbushSeen++;
+            else if (why == "заметили в пути") Counters.AmbushSeenPath++;
+            else if (why == "попали") Counters.AmbushHit++;
+            else if (why == "игрок рядом") Counters.AmbushNear++;
+            else Counters.AmbushPassed++;
             GiveSprung(s, m, a);
+            // B3г: синхронный залп — второй засадник (жив, не сработал, имеет линию огня) бьёт вместе с первым
+            foreach (var (x, st) in _amb)
+            {
+                if (x == m || x.IsDead || st.Sprung || _role.GetValueOrDefault(x) != Role.Ambusher || !s.CanHit(x))
+                    continue;
+                st.Sprung = true;
+                st.SprungAt = s.Time;
+                st.Reason = "залп напарника";
+                if (!TacticUtil.Arrived(x, st.Spot ?? x.GlobalPosition))
+                    st.Spot = NearestCorrectCover(s, x, null, 8f) ?? x.GlobalPosition;
+                AmbushesSprung++;
+                Counters.AmbushVolley++;
+                GiveSprung(s, x, st);
+            }
             return;
         }
 
@@ -816,6 +1046,7 @@ public sealed class RolesTactic : PeriodicTactic
             {
                 a.Spot = null;
                 a.RetryAt = s.Time + 2f;
+                Counters.AmbushNoPoint++; // B3в: переставить некуда — боец давит явно
                 Engage(s, m, true, true);
                 return;
             }
@@ -868,54 +1099,73 @@ public sealed class RolesTactic : PeriodicTactic
 
     /// <summary>
     /// Точка засады из точек укрытий: проекция на путь игрока в доле 0,3–0,7 от игрока, сбоку 4–8 м,
-    /// не ближе дистанции срабатывания + 2 м, укрыта от игрока, маршрут бойца к ней скрыт хотя бы на 60%.
-    /// <paramref name="relaxed"/>: доля 0,2–0,8, сбоку 3–10 м, маршрут скрыт на 40%.
+    /// не ближе дистанции срабатывания + 2 м, укрыта от игрока, с линией огня из точки (B3в: обязателен
+    /// <see cref="TacticalWorld.PeekSpot"/> — молчаливых статуй не ставим), маршрут бойца к ней скрыт хотя
+    /// бы на 60%. <paramref name="relaxed"/>: доля 0,2–0,8, сбоку 3–10 м, маршрут скрыт на 40%.
     /// Два засадника садятся по разные стороны пути, одиночный — туда, где лучшая точка.
+    /// B3б: точку ищут на двух линиях — к давящим (приоритет, напористый игрок проходит её) и на пути
+    /// отхода игрока (назад, к его тылу; не больше одной тыловой засады одновременно).
     /// </summary>
     private Vector3? ChooseAmbush(Squad s, NpcAgent m, AmbushState a, bool relaxed, Vector3? avoid)
     {
         if (!PathLine(s, out var origin, out var dir, out var len))
             return null;
-        var perp = dir.Cross(Vector3.Up);
         float tMin = relaxed ? 0.2f : 0.3f, tMax = relaxed ? 0.8f : 0.7f;
         float latMin = relaxed ? 3f : 4f, latMax = relaxed ? 10f : 8f, hideMin = relaxed ? 0.4f : 0.6f;
         float? side = null;
+        var retreatTaken = false;
         foreach (var (x, st) in _amb)
             if (x != m && !x.IsDead && _role.GetValueOrDefault(x) == Role.Ambusher && st.Spot is not null && !st.Sprung)
+            {
                 side = -st.Side;
+                retreatTaken |= st.Retreat;
+            }
         var claimed = TacticUtil.ClaimedPlus(s, m, avoid);
-        var cands = new List<(Vector3 P, float Lat, float S)>();
+        // линии: вперёд — к давящим (бонус предпочтения), назад — путь отхода игрока (не больше одной)
+        var lines = retreatTaken
+            ? new[] { (Dir: dir, Bonus: 0.4f, Retreat: false) }
+            : new[] { (Dir: dir, Bonus: 0.4f, Retreat: false), (Dir: -dir, Bonus: 0f, Retreat: true) };
+        var cands = new List<(Vector3 P, float Lat, float S, Vector3 D, bool Retreat)>();
         foreach (var c in s.World.CoverPoints)
         {
             var rel = Flat(c.Position) - origin;
-            var t = rel.Dot(dir) / len;
-            var lat = rel.Dot(perp);
-            if (t < tMin || t > tMax || Mathf.Abs(lat) < latMin || Mathf.Abs(lat) > latMax)
-                continue;
-            if (side is { } sd && Mathf.Sign(lat) != sd)
-                continue;
             if (rel.Length() < P.AmbushTriggerDistance + 2f)
                 continue;
             if (claimed.Any(q => Squad.FlatDistance(q, c.Position) < 2.5f))
                 continue;
-            var travel = Squad.FlatDistance(c.Position, m.GlobalPosition);
-            var score = -Mathf.Abs(t - 0.5f) * 4f - Mathf.Abs(Mathf.Abs(lat) - 6f) * 0.3f - travel / 15f;
-            cands.Add((c.Position, lat, score));
+            foreach (var (d, bonus, retreat) in lines)
+            {
+                var perp = d.Cross(Vector3.Up);
+                var t = rel.Dot(d) / len;
+                var lat = rel.Dot(perp);
+                if (t < tMin || t > tMax || Mathf.Abs(lat) < latMin || Mathf.Abs(lat) > latMax)
+                    continue;
+                if (side is { } sd && Mathf.Sign(lat) != sd)
+                    continue;
+                var travel = Squad.FlatDistance(c.Position, m.GlobalPosition);
+                var score = -Mathf.Abs(t - 0.5f) * 4f - Mathf.Abs(Mathf.Abs(lat) - 6f) * 0.3f - travel / 15f + bonus;
+                cands.Add((c.Position, lat, score, d, retreat));
+            }
         }
         var map = m.GetWorld3D().NavigationMap;
         var checks = 0;
-        foreach (var (p, lat, _) in cands.OrderByDescending(x => x.S))
+        foreach (var (p, lat, _, d, retreat) in cands.OrderByDescending(x => x.S))
         {
             if (!s.World.IsCoveredFrom(p, s.TargetEye) || !OwnSide(s, p))
                 continue;
+            if (s.World.PeekSpot(p, s.TargetPos) is null)
+                continue; // B3в: из точки нет выстрела — не ставим
             if (++checks > 15)
                 break;
             if (HiddenPathShare(s, map, m.GlobalPosition, p) < hideMin)
                 continue;
             a.Origin = origin;
-            a.Dir = dir;
+            a.Dir = d;
             a.ChosenAt = s.Time;
             a.Side = Mathf.Sign(lat);
+            a.Retreat = retreat;
+            if (retreat)
+                Counters.AmbushRetreat++;
             return p;
         }
         return null;
@@ -959,19 +1209,51 @@ public sealed class RolesTactic : PeriodicTactic
 
     private void UpdatePressure(Squad s, List<NpcAgent> alive, Vector3 front)
     {
-        // смельчак давит до конца: ранение не повод вернуться; отбой — цель мертва или ушла далеко
-        if (_brave is { } b && (s.Target.IsDead || TacticUtil.DistToTarget(s, b) > _braveAbortFar))
-            EndSortie(s);
+        // B4: вылазка парой; отбой — цель мертва/ушла далеко; раненый смельчак (HP<30%) отходит,
+        // и если напарник цел — принимает штурм на себя (вылазка продолжается, давление не прерывается)
+        if (_brave is { } b)
+        {
+            if (s.Target.IsDead || TacticUtil.DistToTarget(s, b) > _braveAbortFar)
+                EndSortie(s);
+            else if (b.Health < b.MaxHealth * P.SortieAbortHealth)
+            {
+                if (_bravePartner is { } p && p.Health > p.MaxHealth * 0.5f)
+                {
+                    _assault.Forget(b);
+                    Forget(b);
+                    _brave = p;
+                    _bravePartner = null;
+                    _braveAbortFar = BraveLayer.AbortFrom(TacticUtil.DistToTarget(s, p));
+                    _assault.Forget(p);
+                    Forget(p);
+                }
+                else
+                    EndSortie(s);
+            }
+        }
+        if (_bravePartner is { } p2 && p2.Health < p2.MaxHealth * P.SortieAbortHealth)
+            _bravePartner = null; // раненый напарник отходит, смельчак продолжает
         // фланговый: вышел на место — бьёт оттуда ограниченное время; не дошёл за 20 с — отбой
         if (_flanker is { } f)
         {
             if (_flankArrivedAt < 0f && TacticUtil.Arrived(f, _flankDest))
                 _flankArrivedAt = s.Time;
             var range = Squad.FlatDistance(_flankDest, s.TargetPos);
+            // B4: игрок ушёл от точки, пока фланговый в пути — один раз перенацелить обход
+            if (_flankArrivedAt < 0f && range > 17f && !_flankRetargeted)
+            {
+                _flankRetargeted = true;
+                if (FlankDest(s, f, front) is { } nd)
+                {
+                    _flankDest = nd;
+                    range = Squad.FlatDistance(_flankDest, s.TargetPos);
+                }
+            }
             var done = _flankArrivedAt >= 0f
                 ? s.Time - _flankArrivedAt > 10f || range > 17f || range < 4f
                   || (s.Time - _flankArrivedAt > 2f && TacticUtil.PositionLost(s, f, out _))
-                : s.Time - _flankStartedAt > 20f || TacticUtil.Blocked(s, f) || range < 4f;
+                : s.Time - _flankStartedAt > 20f || TacticUtil.Blocked(s, f) || range < 4f
+                  || (range > 17f && _flankRetargeted);
             if (done || f.Health < f.MaxHealth * 0.3f)
                 EndFlank(s, rest: true);
         }
@@ -985,7 +1267,12 @@ public sealed class RolesTactic : PeriodicTactic
         }
         else
             _campTime += Period;
-        if (_campTime < P.CampTime || s.Time < _pressureRestUntil)
+        // B7: второй триггер — бойцы с приказом «огонь» стоят и не могут достать (суммарный NoShotTime);
+        // засадники в ожидании и фланговые в пути не считаются: им нельзя стрелять по приказу, а не «не достают»
+        var campReady = _campTime >= P.CampTime;
+        var noShotSum = alive.Where(m => s.OrderFor(m).FireAllowed).Sum(m => s.CombatOf(m)?.NoShotTime ?? 0f);
+        var byNoShot = noShotSum > P.PressureNoShotSum;
+        if ((!campReady && !byNoShot) || s.Time < _pressureRestUntil)
             return;
 
         var launched = false;
@@ -1000,9 +1287,14 @@ public sealed class RolesTactic : PeriodicTactic
         {
             _preferFlank = !wasFlank; // в следующий раз — другое средство
             _campTime = 0f;
+            if (byNoShot && !campReady)
+                Counters.PressureByNoShot++;
         }
         else
+        {
             _campTime = P.CampTime * 0.5f; // некого послать — повторить через полсрока
+            _pressureRestUntil = Mathf.Max(_pressureRestUntil, s.Time + 2f);
+        }
     }
 
     /// <summary>Отправить в обход одного бойца: того, кто сидит без дела, и только по скрытому маршруту.</summary>
@@ -1010,37 +1302,50 @@ public sealed class RolesTactic : PeriodicTactic
     {
         // засадник сидит на своей точке и в обход не идёт; боец под огнём в обход не выходит
         var candidates = alive.Where(m => _role.GetValueOrDefault(m) is not (Role.Defender or Role.Ambusher)
-                                          && m != _brave && !s.Brave.IsOut(m) && !UnderFire(s, m)
+                                          && m != _brave && m != _bravePartner && !s.Brave.IsOut(m) && !UnderFire(s, m)
                                           && m.Health > m.MaxHealth * 0.4f).ToList();
         foreach (var m in candidates.OrderByDescending(m => Boredom(s, m)))
         {
             // обход имеет смысл, только если кто-то другой продолжает давить на игрока с фронта
-            if (!alive.Any(x => x != m && _role.GetValueOrDefault(x) == Role.Engager && x != _brave))
+            if (!alive.Any(x => x != m && _role.GetValueOrDefault(x) == Role.Engager && x != _brave && x != _bravePartner))
                 continue;
-            var side = front.SignedAngleTo(Flat(m.GlobalPosition) - Flat(s.TargetPos), Vector3.Up) >= 0f ? 1f : -1f;
-            var dest = TacticalQuery.FindBest(s.World, m.GlobalPosition, s.TargetPos, s.TargetEye,
-                new PositionWeights
-                {
-                    Angle = 4f, DesiredAngleDir = TacticalQuery.Rotate(front, 150f * side), Cover = 2f, LineOfFire = 1f,
-                    Range = 1f, MinRange = 7f, MaxRange = 11f, HardMinRange = 6f, Travel = 0.2f, Spacing = 1f,
-                    RequireCover = true, RequireOwnSide = true,
-                }, Claimed(s, m, null), maxTravel: 60f);
-            if (dest is not { } p)
-                continue;
-            // точка должна лежать вне «боевого вектора» — клина от игрока в сторону отряда
-            var angle = Mathf.RadToDeg(front.AngleTo((Flat(p) - Flat(s.TargetPos)).Normalized()));
-            if (angle < 75f || FlankRating(s, m.GlobalPosition, p) < P.MinFlankPathRating)
+            if (FlankDest(s, m, front) is not { } p)
                 continue;
             _flanker = m;
             _flankDest = p;
             _flankStartedAt = s.Time;
             _flankArrivedAt = -1f;
+            _flankFired = false;
+            _flankRetargeted = false;
             _shooters.Remove(m);
             Forget(m);
             FlanksStarted++;
             return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Точка обхода: сбоку от боевого вектора (≥75°), укрытая, со скрытым маршрутом.
+    /// Используется и при старте обхода, и при перенацелке (B4), если игрок ушёл от точки.
+    /// </summary>
+    private Vector3? FlankDest(Squad s, NpcAgent m, Vector3 front)
+    {
+        var side = front.SignedAngleTo(Flat(m.GlobalPosition) - Flat(s.TargetPos), Vector3.Up) >= 0f ? 1f : -1f;
+        var dest = TacticalQuery.FindBest(s.World, m.GlobalPosition, s.TargetPos, s.TargetEye,
+            new PositionWeights
+            {
+                Angle = 4f, DesiredAngleDir = TacticalQuery.Rotate(front, 150f * side), Cover = 2f, LineOfFire = 1f,
+                Range = 1f, MinRange = 7f, MaxRange = 11f, HardMinRange = 6f, Travel = 0.2f, Spacing = 1f,
+                RequireCover = true, RequireOwnSide = true,
+            }, Claimed(s, m, null), maxTravel: 60f);
+        if (dest is not { } p)
+            return null;
+        // точка должна лежать вне «боевого вектора» — клина от игрока в сторону отряда
+        var angle = Mathf.RadToDeg(front.AngleTo((Flat(p) - Flat(s.TargetPos)).Normalized()));
+        if (angle < 75f || FlankRating(s, m.GlobalPosition, p) < P.MinFlankPathRating)
+            return null;
+        return p;
     }
 
     /// <summary>Насколько боец «без дела»: давно нет выстрела, сидит в засаде, не стреляет.</summary>
@@ -1091,6 +1396,8 @@ public sealed class RolesTactic : PeriodicTactic
         if (_flankArrivedAt < 0f)
             Give(s, f, new Order
             {
+                // волна 4 итерация 2 (огонь в пути) отклонена: «дошёл» 67→50%, C5 1,11→1,06 —
+                // огонь в пути раскрывает флангового, точка обхода устаревает; канон — молчаливый обход
                 Role = "Фланговый: обход", Destination = _flankDest, FireAllowed = false,
                 Stance = Stance.Crouch, KeepAway = FlankKeepAway,
             });
@@ -1099,20 +1406,63 @@ public sealed class RolesTactic : PeriodicTactic
             {
                 Role = "Фланговый: огонь", Destination = _flankDest, FireWhileMoving = true,
                 Stance = Stance.Peek, PeekTime = 1.3f, PeekPause = 0.3f,
+                // волна 3, итерация 2: прибывший фланговый бьёт и без права гейта (залп засадников
+                // занимает очередь) — приоритет гейта сохраняет полную силу, мягкий гейт — половину
+                SupportFire = true, SupportAccuracy = P.SupportAccuracy, SupportRate = P.SupportRate,
             });
     }
 
     private void EndFlank(Squad s, bool rest)
     {
         if (_flanker is { } f)
+        {
+            // B10: исход эпизода; гибель уже отмечена в NoteDeath, здесь — причины отбоя для живых
+            if (_flankFired)
+                Counters.FlankFired++;
+            if (_flankArrivedAt >= 0f)
+            {
+                Counters.FlankArrived++;
+                if (!f.IsDead)
+                {
+                    var range = Squad.FlatDistance(_flankDest, s.TargetPos);
+                    if (s.Time - _flankArrivedAt > 10f)
+                        Counters.FlankEndTime++;
+                    else if (range > 17f || range < 4f)
+                        Counters.FlankEndRange++;
+                    else if (f.Health < f.MaxHealth * 0.3f)
+                        Counters.FlankEndWounded++;
+                    else
+                        Counters.FlankEndLost++; // позиция потеряна или сменился состав
+                }
+            }
+            else if (!f.IsDead)
+            {
+                if (s.Time - _flankStartedAt > 20f)
+                    Counters.FlankAbortTimeout++;
+                else if (TacticUtil.Blocked(s, f))
+                    Counters.FlankAbortBlocked++;
+                else if (Squad.FlatDistance(_flankDest, s.TargetPos) < 4f)
+                    Counters.FlankAbortNear++;
+                else if (Squad.FlatDistance(_flankDest, s.TargetPos) > 17f)
+                    Counters.FlankAbortLeft++; // B4: игрок ушёл от точки, перенацелка не помогла
+                else if (f.Health < f.MaxHealth * 0.3f)
+                    Counters.FlankAbortWounded++;
+                else
+                    Counters.FlankAbortOther++;
+            }
             Forget(f);
+        }
         _flanker = null;
         _flankArrivedAt = -1f;
+        _flankRetargeted = false;
         if (rest)
             _pressureRestUntil = Mathf.Max(_pressureRestUntil, s.Time + P.EngagerReplacementDelay * 0.5f);
     }
 
-    /// <summary>Отправить на штурм одного смелого бойца (личная черта «смелость» из слоя «Смельчак»).</summary>
+    /// <summary>
+    /// Отправить на штурм смелого бойца (личная черта «смелость» из слоя «Смельчак») с напарником (B4):
+    /// напарник прикрывает штурм через мягкий гейт; отбой при ранении смельчака — в UpdatePressure.
+    /// </summary>
     private bool TrySortie(Squad s, List<NpcAgent> alive)
     {
         var c = alive.Where(m => _role.GetValueOrDefault(m) is not (Role.Defender or Role.Ambusher) && m != _flanker
@@ -1121,9 +1471,16 @@ public sealed class RolesTactic : PeriodicTactic
         if (c is null)
             return false;
         _brave = c;
+        _sortieFired = false;
+        // B4: напарник — ближний к смельчаку давящий, не под огнём; нет кандидата — вылазка одиночная
+        _bravePartner = alive.Where(m => m != c && m != _flanker && _role.GetValueOrDefault(m) == Role.Engager
+                                         && !s.Brave.IsOut(m) && !UnderFire(s, m) && m.Health > m.MaxHealth * 0.5f)
+            .OrderBy(m => Squad.FlatDistance(m.GlobalPosition, c.GlobalPosition)).FirstOrDefault();
         _braveAbortFar = BraveLayer.AbortFrom(TacticUtil.DistToTarget(s, c));
         _assault.Forget(c);
         Forget(c);
+        if (_bravePartner is { } p)
+            Forget(p);
         BraveLayer.SortiesStarted++;
         return true;
     }
@@ -1132,10 +1489,27 @@ public sealed class RolesTactic : PeriodicTactic
     {
         if (_brave is { } b)
         {
+            // B10: исход эпизода; гибель уже отмечена в NoteDeath
+            if (_sortieFired)
+                Counters.SortieFired++;
+            if (!b.IsDead)
+            {
+                if (s.Target.IsDead)
+                    Counters.SortieEndTargetDead++;
+                else if (b.Health < b.MaxHealth * P.SortieAbortHealth)
+                    Counters.SortieEndWounded++; // B4: отбой по ранению
+                else if (TacticUtil.DistToTarget(s, b) > _braveAbortFar)
+                    Counters.SortieEndTargetFar++;
+                else
+                    Counters.SortieEndOther++;
+            }
             _assault.Forget(b);
             Forget(b);
         }
+        if (_bravePartner is { } p)
+            Forget(p);
         _brave = null;
+        _bravePartner = null;
         _pressureRestUntil = Mathf.Max(_pressureRestUntil, s.Time + P.EngagerReplacementDelay);
     }
 
@@ -1143,8 +1517,9 @@ public sealed class RolesTactic : PeriodicTactic
 
     /// <summary>
     /// Право огня: координатор ранжирует бойцов и выбирает лучших (ближний к игроку — первый).
-    /// Стрелок отдаёт право, когда потерял выстрел, получил попадание или «перезаряжается».
-    /// Самооборона права огня не требует (это правило уровня «боец в бою»).
+    /// Стрелок отдаёт право, когда потерял выстрел или «перезаряжается»; после попадания право сохраняется
+    /// ещё <see cref="EncounterParams.HitReleaseDelay"/> с и отдаётся только при наличии замены с лучшим
+    /// выстрелом (B5: огонь не затихает мгновенно). Самооборона права огня не требует (уровень «боец в бою»).
     /// </summary>
     private void UpdateShooters(Squad s, List<NpcAgent> alive)
     {
@@ -1155,25 +1530,52 @@ public sealed class RolesTactic : PeriodicTactic
             var hit = hp < _lastHp.GetValueOrDefault(m, hp) - 0.5f;
             _lastHp[m] = hp;
             var canHit = s.CanHit(m);
-            // выстрел есть сейчас, или есть откуда выглянуть, или боец на ходу
-            var ok = s.OrderFor(m).FireAllowed && (canHit || (s.CombatOf(m)?.NoShotTime ?? 0f) < 1.5f);
+            // выстрел есть сейчас, или есть откуда выглянуть, или боец на ходу;
+            // пока ждёт отложенной отдачи права после попадания, eligibility сохраняется (B5)
+            var pending = _hitReleaseAt.ContainsKey(m);
+            var ok = s.OrderFor(m).FireAllowed && (canHit || (s.CombatOf(m)?.NoShotTime ?? 0f) < 1.5f || pending);
             if (ok)
                 eligible.Add(m);
             if (!_shooters.Contains(m))
                 continue;
             if (!ok)
+            {
                 _shooters.Remove(m);
+                _hitReleaseAt.Remove(m);
+            }
             else if (hit)
-                Release(s, m); // реакция на попадание: спрятаться, огонь ведёт другой
+                _hitReleaseAt[m] = s.Time + P.HitReleaseDelay; // B5: попадание не гасит огонь мгновенно
         }
         _shooters.RemoveWhere(m => m.IsDead || !alive.Contains(m));
 
-        // сработавшая засада стреляет первой: при полном составе стрелков право отдаёт самый давний
-        foreach (var m in eligible.Where(m => IsSprungAmbusher(m) && !_shooters.Contains(m)).ToList())
+        // B5: срок отложенной отдачи вышел — отдаём право, только если есть замена с лучшим выстрелом;
+        // иначе стрелок держит право (пригнулся после попадания — выглянет и продолжит бой)
+        foreach (var m in _shooters.Where(m => _hitReleaseAt.TryGetValue(m, out var t) && s.Time >= t).ToList())
+        {
+            _hitReleaseAt.Remove(m);
+            var better = eligible.FirstOrDefault(x => !_shooters.Contains(x)
+                && s.Time >= _shooterRestUntil.GetValueOrDefault(x, -1f)
+                && ShooterCost(s, x) < ShooterCost(s, m));
+            if (better is not null)
+                Release(s, m);
+        }
+
+        // B4/B2: приоритет права огня — сработавшая засада, фланговый по прибытии (первые 3 с), напарник
+        // смельчака на вылазке (полновесное прикрытие штурма) и защитник, когда цель близко и есть линия
+        // огня (без понижающих). При полном составе стрелков право отдаёт самый давний; события выше защитника.
+        bool Priority(NpcAgent m) => IsSprungAmbusher(m)
+            || (m == _flanker && _flankArrivedAt >= 0f && s.Time - _flankArrivedAt <= P.FlankFirePriorityTime)
+            || (m == _bravePartner && _brave is not null)
+            || (_role.GetValueOrDefault(m) == Role.Defender && s.CanHit(m)
+                && TacticUtil.DistToTarget(s, m) <= P.DefenderPriorityRange);
+        bool EventPriority(NpcAgent m) => IsSprungAmbusher(m)
+            || (m == _flanker && _flankArrivedAt >= 0f && s.Time - _flankArrivedAt <= P.FlankFirePriorityTime)
+            || (m == _bravePartner && _brave is not null);
+        foreach (var m in eligible.Where(m => Priority(m) && !_shooters.Contains(m)).ToList())
         {
             if (_shooters.Count >= P.MaxShooters)
             {
-                var drop = _shooters.Where(x => !IsSprungAmbusher(x) && x != _brave)
+                var drop = _shooters.Where(x => !EventPriority(x) && x != _brave)
                     .OrderBy(x => _shooterSince.GetValueOrDefault(x)).FirstOrDefault();
                 if (drop is null)
                     break;
@@ -1184,10 +1586,11 @@ public sealed class RolesTactic : PeriodicTactic
 
         var waiting = eligible.Where(m => !_shooters.Contains(m) && s.Time >= _shooterRestUntil.GetValueOrDefault(m, -1f))
             .OrderBy(m => ShooterCost(s, m)).ToList();
-        // «перезарядка»: кто держит право дольше срока, уступает, если есть кому
+        // «перезарядка»: кто держит право дольше срока, уступает, если есть кому; защитник от ротации
+        // не освобождается — приоритет даёт право первым, а не монополию (B2: позиция первична)
         if (waiting.Count > 0 && _shooters.Count >= P.MaxShooters)
         {
-            var tired = _shooters.Where(m => m != _brave && !IsSprungAmbusher(m)
+            var tired = _shooters.Where(m => m != _brave && !EventPriority(m)
                                              && s.Time - _shooterSince.GetValueOrDefault(m) > P.ShooterHoldTime)
                 .OrderBy(m => _shooterSince.GetValueOrDefault(m)).FirstOrDefault();
             if (tired is not null)
@@ -1216,12 +1619,14 @@ public sealed class RolesTactic : PeriodicTactic
     {
         _shooters.Add(m);
         _shooterSince[m] = s.Time;
+        _hitReleaseAt.Remove(m);
     }
 
     private void Release(Squad s, NpcAgent m)
     {
         _shooters.Remove(m);
         _shooterRestUntil[m] = s.Time + P.ShooterRestTime;
+        _hitReleaseAt.Remove(m);
     }
 
     // ───────────── экран арены ─────────────
