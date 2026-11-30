@@ -94,3 +94,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12, 0, 3)
 Size = Vector2(6, 8)
 MinFighters = 0
 MaxFighters = 1
+
+[node name="ArenaDecor" parent="."]
+visible = false
+HideGreybox = false
