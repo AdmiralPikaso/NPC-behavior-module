@@ -1,0 +1,37 @@
+=== BASELINE :: arena_rounds_aggressive_bot_squad8_roles.csv (n=100) ===
+outcome win/draw/loss: 43/4/53
+avg round: 83,7 s; avg engaged: 54,2 s; engaged share: 65%
+C3 tempo: 2,85 shots/s engaged; DPS: 7,8
+events/round: flanks 2,56, sorties 1,64, ambushes 2,14
+volley: 0,27/round
+ambush placement refusals: 5,93/round
+support shots share: 7,3%
+C2 silence: avg 4,1 s, worst 9,8 s, >2s 83/100, >3s 64/100
+C4 amplitude 5s windows: peak shots avg 19,0 worst 26; empty windows 12/1729 (0,7%); peak hits avg 4,5
+C1 event density: 4,7 events/min of combat
+C4 role shot shares eng/amb/def: 73,0%/11,7%/15,3%; C5 entropy: 1,11 bit (max 1,59)
+gate time share of own role time: eng 60,7%, amb 51,0%, def 35,6%; total gate 21872 s
+accuracy eng/amb/def: 14,3%/13,2%/10,8%
+sortie died: 0 of 164 (0,0%)
+flank arrived 171 (67%), fired 123 (72% of arrived), died 0
+draw rounds: bot hp avg 180/500, squad deaths avg 6,8
+losses/round: 6,19
+
+=== CURRENT :: arena_rounds_aggressive_bot_squad8v2_roles.csv (n=100) ===
+outcome win/draw/loss: 43/4/53
+avg round: 88,2 s; avg engaged: 59,8 s; engaged share: 68%
+C3 tempo: 2,96 shots/s engaged; DPS: 7,0
+events/round: flanks 1,53, sorties 1,94, ambushes 2,21
+volley: 0,41/round
+ambush placement refusals: 4,25/round
+support shots share: 7,2%
+C2 silence: avg 3,2 s, worst 9,9 s, >2s 72/100, >3s 50/100
+C4 amplitude 5s windows: peak shots avg 17,8 worst 27; empty windows 10/1810 (0,6%); peak hits avg 4,4
+C1 event density: 4,1 events/min of combat
+C4 role shot shares eng/amb/def: 70,2%/9,6%/20,2%; C5 entropy: 1,15 bit (max 1,59)
+gate time share of own role time: eng 63,3%, amb 55,6%, def 36,1%; total gate 23519 s
+accuracy eng/amb/def: 12,2%/9,9%/10,9%
+sortie died: 2 of 194 (1,0%)
+flank arrived 57 (37%), fired 42 (74% of arrived), died 0
+draw rounds: bot hp avg 110/500, squad deaths avg 6,5
+losses/round: 6,46

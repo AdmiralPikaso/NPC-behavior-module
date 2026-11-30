@@ -1,0 +1,96 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/arena/Arena.tscn" id="1_arena"]
+[ext_resource type="Script" path="res://src/Ai/Tactics/HardPointMarker.cs" id="2_hp"]
+
+[node name="ArenaV2" instance=ExtResource("1_arena")]
+PlayerSpawnCenter = Vector3(13, 0, 12)
+SquadSpawnCenter = Vector3(-9, 0, -13)
+SpawnJitterX = 1.5
+
+[node name="Player" parent="." index="3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13, 0, 12)
+
+[node name="Mid" parent="NavigationRegion3D" index="1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, -1)
+
+[node name="BlockW" parent="NavigationRegion3D" index="2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 1, 6)
+
+[node name="BlockE" parent="NavigationRegion3D" index="3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 1, -12)
+
+[node name="LowNW" parent="NavigationRegion3D" index="4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0.6, -17)
+
+[node name="LowNE" parent="NavigationRegion3D" index="5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 0.6, -17)
+
+[node name="WallN" parent="NavigationRegion3D" index="6"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -16, 1.25, -7)
+
+[node name="BlockNW" parent="NavigationRegion3D" index="7"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2, 1, -9)
+
+[node name="BlockNE" parent="NavigationRegion3D" index="8"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15, 1, -4)
+
+[node name="SideNW" parent="NavigationRegion3D" index="9"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -9, 0.6, -9)
+
+[node name="SideNE" parent="NavigationRegion3D" index="10"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 6, 0.6, -8)
+
+[node name="LowSW" parent="NavigationRegion3D" index="11"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, -17)
+
+[node name="LowSE" parent="NavigationRegion3D" index="12"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.6, -17)
+
+[node name="WallS" parent="NavigationRegion3D" index="13"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -12, 1.25, -7)
+
+[node name="BlockSW" parent="NavigationRegion3D" index="14"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 1, 7)
+
+[node name="BlockSE" parent="NavigationRegion3D" index="15"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 1, 15)
+
+[node name="SideSW" parent="NavigationRegion3D" index="16"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 16, 0.6, 17)
+
+[node name="SideSE" parent="NavigationRegion3D" index="17"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 17, 0.6, 12)
+
+[node name="LongW" parent="NavigationRegion3D" index="18"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -16, 1.25, 1)
+
+[node name="LongE" parent="NavigationRegion3D" index="19"]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -12, 1.25, 1)
+
+[node name="BlockMidW" parent="NavigationRegion3D" index="20"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5, 1, -3)
+
+[node name="BlockMidE" parent="NavigationRegion3D" index="21"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12, 1, 3)
+
+[node name="RearCorridor" type="Node3D" parent="." index="11"]
+script = ExtResource("2_hp")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 0, -17)
+Size = Vector2(16, 3)
+MinFighters = 1
+MaxFighters = 1
+
+[node name="WestColonnade" type="Node3D" parent="." index="12"]
+script = ExtResource("2_hp")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0, -3)
+Size = Vector2(4, 14)
+MinFighters = 0
+MaxFighters = 2
+
+[node name="EastFlank" type="Node3D" parent="." index="13"]
+script = ExtResource("2_hp")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12, 0, 3)
+Size = Vector2(6, 8)
+MinFighters = 0
+MaxFighters = 1

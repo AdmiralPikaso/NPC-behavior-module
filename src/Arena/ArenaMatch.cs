@@ -52,6 +52,13 @@ public partial class ArenaMatch : Node3D
     [Export] public bool SaveReport { get; set; } = true;
     /// <summary>Добавка к имени файлов отчёта, чтобы отдельный прогон не затирал общие сводки.</summary>
     [Export] public string ReportSuffix { get; set; } = "";
+    [ExportGroup("Спавн")]
+    /// <summary>Центр спавна игрока (X,Z); по X добавляется случайный разброс ±SpawnJitterX. Дефолт — юг арены v1.</summary>
+    [Export] public Vector3 PlayerSpawnCenter { get; set; } = new(0f, 0f, 16f);
+    /// <summary>Центр спавна отряда (X,Z); бойцы выстраиваются по X с шагом 2 м. Дефолт — север арены v1.</summary>
+    [Export] public Vector3 SquadSpawnCenter { get; set; } = new(0f, 0f, -16f);
+    /// <summary>Полуразмах случайного разброса спавнов по X, м. Дефолт 10 воспроизводит v1 (rng*20-10).</summary>
+    [Export] public float SpawnJitterX { get; set; } = 10f;
     /// <summary>
     /// Токены огня (настройка сложности для любой тактики): сколько бойцов одновременно стреляют
     /// по приказу; 0 — без ограничения. В игре переключается клавишей T.
@@ -417,14 +424,14 @@ public partial class ArenaMatch : Node3D
             f.QueueFree();
 
         var rng = new Random(Seed * 1000 + _round);
-        var px = (float)(rng.NextDouble() * 20 - 10);
-        var sx = (float)(rng.NextDouble() * 20 - 10);
-        Place(Player!, new Vector3(px, 0.05f, 16f));
+        var px = (float)(rng.NextDouble() * 2 * SpawnJitterX - SpawnJitterX);
+        var sx = (float)(rng.NextDouble() * 2 * SpawnJitterX - SpawnJitterX);
+        Place(Player!, PlayerSpawnCenter + new Vector3(px, 0.05f, 0f));
         for (var i = 0; i < _npcs.Count; i++)
         {
             var start = Stealth
                 ? _routes[i].Points[rng.Next(_routes[i].Points.Count)].GlobalPosition
-                : new Vector3(sx + (i - (_npcs.Count - 1) / 2f) * 2f, 0f, -16f);
+                : SquadSpawnCenter + new Vector3(sx + (i - (_npcs.Count - 1) / 2f) * 2f, 0f, 0f);
             Place(_npcs[i], start + Vector3.Up * 0.05f);
         }
 

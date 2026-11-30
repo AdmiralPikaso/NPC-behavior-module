@@ -1,0 +1,11 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/arena/ArenaV2.tscn" id="1_arena"]
+
+[node name="ArenaExperimentSquad8V2x100_roles" instance=ExtResource("1_arena")]
+Mode = 1
+SquadSize = 8
+RoundsPerTactic = 100
+OnlyTactic = 4
+BotHealth = 500.0
+ReportSuffix = "_squad8v2_roles"
