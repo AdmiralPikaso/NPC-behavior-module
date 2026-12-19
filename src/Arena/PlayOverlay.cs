@@ -42,6 +42,8 @@ void fragment() {
     private float _amount;
     private float _time;
 
+    public bool ShowAmmoText { get; set; } = true;
+
     public PlayOverlay(ActorBody player) => _player = player;
 
     // Godot создаёт узлы скриптов и без аргументов (например, при перезагрузке сборки в редакторе)
@@ -81,6 +83,7 @@ void fragment() {
         _material.SetShaderParameter("amount", _amount);
         _material.SetShaderParameter("pulse", pulse);
         _fade.Visible = _amount > 0.005f;
+        _ring.ShowAmmoText = ShowAmmoText;
         _ring.QueueRedraw();
     }
 
@@ -88,6 +91,7 @@ void fragment() {
     private partial class ReloadRing : Control
     {
         private readonly ActorBody _player;
+        public bool ShowAmmoText { get; set; } = true;
 
         public ReloadRing(ActorBody player)
         {
@@ -110,6 +114,8 @@ void fragment() {
                 DrawArc(center, radius, -Mathf.Pi / 2f, -Mathf.Pi / 2f + Mathf.Tau * done, 48,
                     new Color(1f, 0.9f, 0.6f, 0.95f), 3f, true);
             }
+            if (!ShowAmmoText)
+                return;
             var empty = _player.Ammo <= 0;
             var text = $"{_player.Ammo}/{_player.MagazineSize}";
             var color = empty ? new Color(1f, 0.25f, 0.2f) : new Color(1f, 1f, 1f, 0.8f);

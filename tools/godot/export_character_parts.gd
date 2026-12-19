@@ -26,6 +26,8 @@ const SKINS := {
 	"SkeletonLightArmor": "SM_Chr_Skeleton_LightArmor_01",
 	"SkeletonHeavyArmor": "SM_Chr_Skeleton_HeavyArmor_01",
 	"SkeletonRanger": "SM_Chr_Skeleton_Ranger_01",
+	"Priest": "SM_Chr_Priest_Female_01",
+	"Witch": "SM_Chr_Witch_Female_01",
 }
 
 var _instances := {}

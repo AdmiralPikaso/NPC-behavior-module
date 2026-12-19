@@ -26,12 +26,16 @@ public sealed record Order
     public Vector3? Destination { get; init; }
     public Gait Gait { get; init; } = Gait.Run;
     public bool FireAllowed { get; init; } = true;
+    /// <summary>Засадник в ожидании не отвечает огнём на одну лишь видимость или открытую позицию.</summary>
+    public bool SilentAmbush { get; init; }
     public bool FireWhileMoving { get; init; }
+    /// <summary>Уступить дорогу союзнику, даже если игрок находится близко.</summary>
+    public bool YieldForAlly { get; init; }
     public Stance Stance { get; init; } = Stance.Stand;
-    /// <summary>Сколько секунд держаться высунувшись (стойка «выглядывать»).</summary>
-    public float PeekTime { get; init; } = 0.9f;
-    /// <summary>Пауза в укрытии между выглядываниями (у прикрывающего огнём — короче).</summary>
-    public float PeekPause { get; init; } = 0.7f;
+    /// <summary>Базовое время огневого эпизода после выхода на позицию, включая прицеливание.</summary>
+    public float PeekTime { get; init; } = 1.9f;
+    /// <summary>Базовая пауза за укрытием между огневыми эпизодами.</summary>
+    public float PeekPause { get; init; } = 1.0f;
     /// <summary>По пути не приближаться к цели ближе этого (обход по дуге); 0 — идти кратчайшим путём.</summary>
     public float KeepAway { get; init; }
     /// <summary>
@@ -88,6 +92,8 @@ public sealed class Squad
 
     public ITactic? Tactic { get; private set; }
     public Random Rng { get; private set; } = new(1);
+    /// <summary>Отдельный воспроизводимый генератор длительности огневых эпизодов.</summary>
+    public Random TimingRng { get; private set; } = new(2);
     public float Time { get; private set; }
 
     // ───── общее знание о цели ─────
@@ -132,6 +138,7 @@ public sealed class Squad
     {
         Tactic = tactic;
         Rng = new Random(seed);
+        TimingRng = new Random(seed ^ 0x4F31A2);
         Time = 0f;
         LastSeenTime = -999f;
         LastKnownPosition = Target.GlobalPosition;

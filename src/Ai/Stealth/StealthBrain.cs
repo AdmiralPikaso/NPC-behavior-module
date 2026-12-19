@@ -53,6 +53,8 @@ public sealed class StealthBrain : NpcAction
         Awareness.SetTarget(squad.Target);
     }
 
+    public string RoleName => State == AlertState.Alarm ? _combat.RoleName : "";
+
     public override string Name => State switch
     {
         AlertState.Calm => _patrol?.Name ?? "Спокоен",

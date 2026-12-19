@@ -11,6 +11,7 @@ using Zero.Ai.Navigation;
 using Zero.Ai.Nodes;
 using Zero.Ai.Stealth;
 using Zero.Ai.Tactics;
+using Zero.Common.Visual;
 using Zero.Player;
 
 namespace Zero.Arena;
@@ -19,7 +20,7 @@ public enum ArenaMode
 {
     /// <summary>Играет человек; клавиши 1–5 — тактика, R — новый раунд.</summary>
     Play,
-    /// <summary>Автоматический прогон: бот-игрок против каждой тактики, итог в docs/results.</summary>
+    /// <summary>Автоматический прогон: бот-игрок против каждой тактики, итог в docs/Результаты/runs.</summary>
     Experiment,
 }
 
@@ -37,6 +38,7 @@ public partial class ArenaMatch : Node3D
     [Export] public PlayerController? Player { get; set; }
     [Export] public PackedScene? NpcScene { get; set; }
     [Export] public int SquadSize { get; set; } = 4;
+    [Export] public bool IncludeCasters { get; set; }
     [Export] public int RoundsPerTactic { get; set; } = 12;
     [Export] public float RoundTimeout { get; set; } = 120f;
     [Export] public int Seed { get; set; } = 7;
@@ -48,7 +50,7 @@ public partial class ArenaMatch : Node3D
     [Export] public float BotFireCooldown { get; set; } = 0.45f;
     /// <summary>Стиль бота: false — напористый, true — обороняется у своей точки старта.</summary>
     [Export] public bool DefensiveBot { get; set; }
-    /// <summary>Записывать итог в docs/results (выключено у сцен для записи роликов).</summary>
+    /// <summary>Записывать итог в docs/Результаты/runs (выключено у сцен для записи роликов).</summary>
     [Export] public bool SaveReport { get; set; } = true;
     /// <summary>Добавка к имени файлов отчёта, чтобы отдельный прогон не затирал общие сводки.</summary>
     [Export] public string ReportSuffix { get; set; } = "";
@@ -132,7 +134,7 @@ public partial class ArenaMatch : Node3D
     private int _timeScaleIndex = 1;
     private int _savedAmmo = -1;
     /// <summary>Показан ли подробный текст арены (H); HP игрока и врагов видны всегда.</summary>
-    private bool _showText = true;
+    private NpcLabelMode _textMode = NpcLabelMode.Full;
     private Label? _hint;
     private PlayOverlay? _overlay;
 
@@ -155,6 +157,7 @@ public partial class ArenaMatch : Node3D
             FlankAbortTimeout, FlankAbortBlocked, FlankAbortNear, FlankAbortLeft, FlankAbortWounded, FlankAbortOther, FlankRoundOver;
         public int SortieFired, SortieDied, SortieEndTargetDead, SortieEndWounded, SortieEndTargetFar, SortieEndOther, SortieRoundOver;
         public int AmbushSeen, AmbushSeenPath, AmbushHit, AmbushNear, AmbushPassed;
+        public int AmbushShotAt;
         // волна 1 (B1/B5): прикрывающий огонь мягкого гейта и макс. окно тишины отряда в engaged
         public int SupportShots, SupportHits;
         public float MaxSilence;
@@ -260,8 +263,16 @@ public partial class ArenaMatch : Node3D
         }
         else if (key.Keycode == Key.H)
         {
-            _showText = !_showText;
-            NpcAgent.ShowLabelDetails = _showText; // над врагами остаётся только HP
+            _textMode = _textMode switch
+            {
+                NpcLabelMode.Full => NpcLabelMode.RoleAndHealth,
+                NpcLabelMode.RoleAndHealth => NpcLabelMode.HealthOnly,
+                _ => NpcLabelMode.Full,
+            };
+            NpcAgent.LabelMode = _textMode;
+            Player!.ShowHealthOnly = _textMode != NpcLabelMode.Full;
+            if (_overlay is not null)
+                _overlay.ShowAmmoText = _textMode == NpcLabelMode.Full;
         }
         else if (key.Keycode == Key.G)
         {
@@ -280,7 +291,7 @@ public partial class ArenaMatch : Node3D
         if (Mode == ArenaMode.Play)
         {
             Engine.TimeScale = 1.0;
-            NpcAgent.ShowLabelDetails = true;
+            NpcAgent.LabelMode = NpcLabelMode.Full;
         }
     }
 
@@ -336,6 +347,10 @@ public partial class ArenaMatch : Node3D
         {
             var npc = NpcScene!.Instantiate<NpcAgent>();
             npc.Name = $"Enemy{i + 1}";
+            if (IncludeCasters && i is >= 4 and < 8)
+                npc.GetNode<CharacterSkin>("Visual/Model").Skin = i % 2 == 0
+                    ? CharacterSkin.SkinKind.Priest
+                    : CharacterSkin.SkinKind.Witch;
             npc.Behaviour = NpcBehaviour.Idle;
             npc.Team = 1;
             AddChild(npc);
@@ -571,6 +586,7 @@ public partial class ArenaMatch : Node3D
             _stats.AmbushSeen = c.AmbushSeen;
             _stats.AmbushSeenPath = c.AmbushSeenPath;
             _stats.AmbushHit = c.AmbushHit;
+            _stats.AmbushShotAt = c.AmbushShotAt;
             _stats.AmbushNear = c.AmbushNear;
             _stats.AmbushPassed = c.AmbushPassed;
             _stats.AmbushNoPoint = c.AmbushNoPoint;
@@ -625,7 +641,7 @@ public partial class ArenaMatch : Node3D
         "roles_sortie_end_wounded,roles_sortie_partner_died,roles_pressure_noshot,roles_flank_abort_left," +
         "roles_engager_shot_dist,roles_ambusher_shot_dist,roles_defender_shot_dist," +
         "roles_ambush_no_point,roles_ambush_retreat,roles_ambush_volley,roles_ambush_fired," +
-        "roles_win5_windows,roles_win5_max_shots,roles_win5_empty,roles_win5_max_hits";
+        "roles_win5_windows,roles_win5_max_shots,roles_win5_empty,roles_win5_max_hits,roles_ambush_shot_at";
 
     private static string RolesCsvRow(RoundStats r, CultureInfo inv)
     {
@@ -662,6 +678,7 @@ public partial class ArenaMatch : Node3D
         parts.Add(r.Win5MaxShots.ToString());
         parts.Add(r.Win5Empty.ToString());
         parts.Add(r.Win5MaxHits.ToString());
+        parts.Add(r.AmbushShotAt.ToString());
         return string.Join(",", parts);
     }
 
@@ -796,6 +813,7 @@ public partial class ArenaMatch : Node3D
                 ("игрок увидел засадника", r => r.AmbushSeen),
                 ("заметили в пути", r => r.AmbushSeenPath),
                 ("попали по засаднику", r => r.AmbushHit),
+                ("выстрел рядом с засадником", r => r.AmbushShotAt),
                 ("игрок подошёл ближе 9 м", r => r.AmbushNear),
                 ("игрок прошёл мимо", r => r.AmbushPassed),
                 ("залп напарника (B3г)", r => r.AmbushVolley),
@@ -842,7 +860,7 @@ public partial class ArenaMatch : Node3D
         GD.Print("[итог арены]\n" + md);
         if (!SaveReport)
             return;
-        var dir = ProjectSettings.GlobalizePath("res://docs/results");
+        var dir = ProjectSettings.GlobalizePath("res://docs/Результаты/runs");
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, $"arena_rounds_{Style}.csv"), csv.ToString());
         File.WriteAllText(Path.Combine(dir, $"arena_summary_{Style}.md"), md.ToString());
@@ -877,6 +895,16 @@ public partial class ArenaMatch : Node3D
     {
         if (_squad?.Tactic is null)
             return;
+        if (_hint is not null)
+        {
+            _hint.Visible = _textMode == NpcLabelMode.Full;
+            _hint.Text = "H — режим текста";
+        }
+        if (Mode == ArenaMode.Play && _textMode != NpcLabelMode.Full)
+        {
+            _hud.Text = "";
+            return;
+        }
         var alive = _npcs.Count(n => !n.IsDead);
         var head = Mode == ArenaMode.Play
             ? $"Тактика: {(int)_tactic + 1}. {_squad.Tactic.Name}   (1–5 — сменить, R — заново, T — токены огня: {(MaxShooters > 0 ? $"стреляют не больше {MaxShooters}" : "выкл")})"
@@ -893,14 +921,6 @@ public partial class ArenaMatch : Node3D
                   : $"\nПрофиль (F1): замеров — урон {_baseShotDamage:0}, выстрел {_baseFireCooldown:0.0#} с, без регена") +
               $"   Наблюдатель (G): {(_observer ? "ВКЛ — урон по вам не проходит" : "выкл")}" +
               $"   Скорость ([ ]): {TimeScales[_timeScaleIndex]:0.0#}×";
-        if (_hint is not null)
-            _hint.Text = _showText ? "H — скрыть текст" : "H — показать текст";
-        if (Mode == ArenaMode.Play && !_showText)
-        {
-            // HP игрока (его строка вверху) и подписи над врагами остаются; остальной текст скрыт
-            _hud.Text = _roundOver ? $"Раунд окончен: победа — {_stats.Outcome}" : "";
-            return;
-        }
         _hud.Text = $"{head}\nВрагов: {alive}/{_npcs.Count}   время {_roundTime:0} с   побед отряда: {_score}" +
                     $"\nВаше здоровье: {p.Health:0}/{p.MaxHealth:0} ({100f * p.Health / Mathf.Max(1f, p.MaxHealth):0}%)   враги: {enemies}" +
                     pressure +

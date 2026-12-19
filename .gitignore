@@ -10,6 +10,9 @@
 bin/
 obj/
 
+# Локальное расположение панелей Obsidian
+/docs/.obsidian/workspace*.json
+
 # Платные ассеты Synty POLYGON Dark Fantasy не кладём в git: 223 МБ, лицензия запрещает публиковать исходники.
 # Пакет восстанавливается копированием Assets/Synty из архива POLYGON_Dark_Fantasy_Godot_4_6_2 в assets/Synty.
 /assets/Synty/

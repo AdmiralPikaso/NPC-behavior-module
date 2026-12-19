@@ -17,6 +17,7 @@ public static class Hitscan
         var to = from + direction.Normalized() * range;
         var space = shooter.GetWorld3D().DirectSpaceState;
         using var q = PhysicsRayQueryParameters3D.Create(from, to);
+        q.HitFromInside = true;
         q.Exclude = new() { shooter.GetRid() };
         var hit = space.IntersectRay(q);
 

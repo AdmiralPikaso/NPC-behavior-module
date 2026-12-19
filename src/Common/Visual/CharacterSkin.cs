@@ -23,11 +23,13 @@ public partial class CharacterSkin : Node3D
         SkeletonLightArmor,
         SkeletonHeavyArmor,
         SkeletonRanger,
+        Priest,
+        Witch,
     }
 
     public enum WeaponKind
     {
-        /// <summary>Своё для каждого скина: охотнику посох, скелетам меч/топор/булава/арбалет.</summary>
+        /// <summary>Своё для каждого скина: охотнику арбалет, скелетам меч/топор/булава/арбалет.</summary>
         Auto,
         None,
         Staff,
@@ -35,6 +37,7 @@ public partial class CharacterSkin : Node3D
         Sword,
         Axe,
         Mace,
+        Cross,
     }
 
     private static readonly SkinKind[] SkeletonVariants =
@@ -92,9 +95,12 @@ public partial class CharacterSkin : Node3D
     private void ApplyWeapon(Skeleton3D skeleton, Material? material)
     {
         skeleton.GetNodeOrNull(WeaponNodeName)?.Free();
+        skeleton.GetNodeOrNull(nameof(WeaponPose))?.Free();
         var weapon = _weapon != WeaponKind.Auto ? _weapon : ResolvedSkin switch
         {
-            SkinKind.Hunter => WeaponKind.Staff,
+            SkinKind.Priest => WeaponKind.Cross,
+            SkinKind.Witch => WeaponKind.Staff,
+            SkinKind.Hunter => WeaponKind.Crossbow,
             SkinKind.Skeleton => WeaponKind.Sword,
             SkinKind.SkeletonLightArmor => WeaponKind.Axe,
             SkinKind.SkeletonHeavyArmor => WeaponKind.Mace,
@@ -107,6 +113,7 @@ public partial class CharacterSkin : Node3D
         var path = SyntyRoot + "Models/extracted/" + file + ".res";
         if (!ResourceLoader.Exists(path))
             return;
+        skeleton.AddChild(new WeaponPose { Name = nameof(WeaponPose), Crossbow = weapon == WeaponKind.Crossbow, Upright = weapon is WeaponKind.Cross or WeaponKind.Staff });
         var attachment = new BoneAttachment3D { Name = WeaponNodeName, BoneName = "Prop_R" };
         // узел не сохраняется в сцену (нет Owner): создаётся заново при каждом запуске
         skeleton.AddChild(attachment);
@@ -121,29 +128,21 @@ public partial class CharacterSkin : Node3D
         });
     }
 
-    /// <summary>
-    /// Меш оружия и его положение относительно кости Prop_R (подобрано по кадрам). Оси кости,
-    /// когда играют клипы (Idle и др.): X — вверх вдоль опущенной руки, Y — наружу, вправо,
-    /// Z — вперёд. В позе покоя GLB кисть повёрнута иначе, поэтому смотреть надо по клипам.
-    /// Посох стоит вертикально, клинки смотрят вперёд с наклоном 10° вниз (сильнее — втыкаются
-    /// в пол в приседе), арбалет ложем вперёд.
-    /// </summary>
+    // Prop_R: Y проходит вдоль рукояти от мизинца к указательному пальцу,
+    // Z направлена внутрь ладони. Смещение до центра кулака в метрах.
     private static (string File, Transform3D Grip) WeaponMesh(WeaponKind weapon)
     {
-        var tilt = Mathf.DegToRad(10f);
-        var shaft = new Vector3(-Mathf.Sin(tilt), 0f, Mathf.Cos(tilt)); // ось клинка: вперёд и чуть вниз
-        var wide = new Vector3(Mathf.Cos(tilt), 0f, Mathf.Sin(tilt));   // широкая сторона — вертикально
-        // меш: Y — рукоять/клинок, Z — широкая сторона (гарда, лезвие топора)
-        var blade = new Basis(shaft.Cross(wide), shaft, wide);
+        var center = new Vector3(-0.014f, -0.01f, 0f);
+        var blade = new Transform3D(new Basis(Vector3.Forward, Vector3.Up, Vector3.Right), center);
         return weapon switch
         {
-            WeaponKind.Staff => ("SM_Wep_Staff_01",
-                new Transform3D(new Basis(Vector3.Back, Vector3.Right, Vector3.Up), Vector3.Right * 0.6f)),
+            WeaponKind.Cross => ("SM_Wep_Cross_01", blade),
+            WeaponKind.Staff => ("SM_Wep_Staff_01", new Transform3D(blade.Basis, center + Vector3.Up * 0.12f)),
             WeaponKind.Crossbow => ("SM_Wep_Crossbow_01",
-                new Transform3D(new Basis(Vector3.Down, Vector3.Right, Vector3.Back), Vector3.Zero)),
-            WeaponKind.Sword => ("SM_Wep_Sword_03", new Transform3D(blade, Vector3.Zero)),
-            WeaponKind.Axe => ("SM_Wep_Axe_02", new Transform3D(blade, Vector3.Zero)),
-            _ => ("SM_Wep_Mace_01", new Transform3D(blade, Vector3.Zero)),
+                new Transform3D(new Basis(Vector3.Back, Vector3.Up, Vector3.Left), center + Vector3.Up * 0.075f)),
+            WeaponKind.Sword => ("SM_Wep_Sword_03", blade),
+            WeaponKind.Axe => ("SM_Wep_Axe_02", blade),
+            _ => ("SM_Wep_Mace_01", blade),
         };
     }
 

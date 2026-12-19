@@ -1,0 +1,20 @@
+[gd_scene format=3 uid="uid://b11rqkwd837gb"]
+
+[ext_resource type="PackedScene" path="res://scenes/arena/ArenaV2.tscn" id="1_arena"]
+
+[ext_resource type="Script" path="res://scenes/arena/decor/landscape.gd" id="2_landscape"]
+
+[node name="ArenaV2Squad8" unique_id=906243421 instance=ExtResource("1_arena")]
+SquadSize = 8
+StartTactic = 4
+IncludeCasters = true
+
+[node name="NavigationRegion3D" parent="."]
+visible = false
+
+[node name="ArenaDecor" parent="."]
+visible = true
+HideGreybox = true
+
+[node name="Landscape" type="Node3D" parent="."]
+script = ExtResource("2_landscape")

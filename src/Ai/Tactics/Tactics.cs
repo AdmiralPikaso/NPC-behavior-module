@@ -132,14 +132,42 @@ internal sealed class AssaultRun
     /// Без него — прежний штурм рывками (контрольная группа «Штурм»).
     /// </summary>
     private readonly bool _push;
+    private readonly bool _shortPush;
     private readonly Dictionary<NpcAgent, Vector3> _attack = new();
     private readonly Dictionary<NpcAgent, float> _attackAge = new();
     private readonly Dictionary<NpcAgent, float> _noShotThere = new();
+    private readonly Dictionary<NpcAgent, (Vector3 Point, float Until)> _blockedAttack = new();
 
-    public AssaultRun(bool push = false) => _push = push;
+    public AssaultRun(bool push = false, bool shortPush = false)
+    {
+        _push = push;
+        _shortPush = shortPush;
+    }
 
     /// <summary>На огневой позиции — не дальше этого от цели (дальше подходит).</summary>
     public const float FireRange = 7f;
+    public const float ShortStartRange = 12f;
+    private const float ShortMaxPath = 10f;
+
+    public static bool CanStartShortAttack(Squad s, NpcAgent m)
+    {
+        var dist = TacticUtil.DistToTarget(s, m);
+        return dist <= ShortStartRange && (dist <= FireRange && ShotFrom(s, m.GlobalPosition, m)
+            || AttackPoint(s, m, null, ShortMaxPath) is not null);
+    }
+
+    private static float PathLength(NpcAgent m, Vector3 target)
+    {
+        if (Squad.FlatDistance(m.GlobalPosition, target) < 0.4f)
+            return 0f;
+        var path = NavigationServer3D.MapGetPath(m.GetWorld3D().NavigationMap, m.GlobalPosition, target, true);
+        if (path.Length < 2 || Squad.FlatDistance(path[^1], target) > 0.6f)
+            return float.PositiveInfinity;
+        var length = 0f;
+        for (var i = 1; i < path.Length; i++)
+            length += Squad.FlatDistance(path[i - 1], path[i]);
+        return length;
+    }
 
     public void Clear()
     {
@@ -149,6 +177,7 @@ internal sealed class AssaultRun
         _attack.Clear();
         _attackAge.Clear();
         _noShotThere.Clear();
+        _blockedAttack.Clear();
     }
 
     public void Forget(NpcAgent m)
@@ -159,6 +188,7 @@ internal sealed class AssaultRun
         _attack.Remove(m);
         _attackAge.Remove(m);
         _noShotThere.Remove(m);
+        _blockedAttack.Remove(m);
     }
 
     /// <summary>Есть ли из точки (стоя, ствол на 1,4 м) выстрел по видимой части цели.</summary>
@@ -172,13 +202,21 @@ internal sealed class AssaultRun
         var toMe = new Vector3(m.GlobalPosition.X - target.X, 0f, m.GlobalPosition.Z - target.Z);
         toMe = toMe.LengthSquared() > 0.01f ? toMe.Normalized() : Vector3.Back;
         var flatTarget = new Vector3(target.X, 0f, target.Z);
+        var blocked = TacticUtil.Blocked(s, m);
+        if (blocked && s.OrderFor(m).Destination is { } old
+            && (!_blockedAttack.TryGetValue(m, out var blockedPoint) || s.Time >= blockedPoint.Until))
+            _blockedAttack[m] = (old, s.Time + 4f);
 
         // есть выстрел и цель рядом — стоять и стрелять, дальше 5 м — поджимать к ~4 м
         if (dist <= FireRange && ShotFrom(s, m.GlobalPosition, m))
         {
             _attack.Remove(m);
             _noShotThere.Remove(m);
-            var dest = dist > 5f ? s.World.SnapToNav(flatTarget + toMe * 4f) : m.GlobalPosition;
+            var approach = s.World.SnapToNav(flatTarget + toMe * 4f);
+            var avoidApproach = _blockedAttack.TryGetValue(m, out var rejectedApproach)
+                && s.Time < rejectedApproach.Until && Squad.FlatDistance(approach, rejectedApproach.Point) < 1.5f;
+            var dest = dist > 5f && !blocked && !avoidApproach
+                && (!_shortPush || PathLength(m, approach) <= ShortMaxPath) ? approach : m.GlobalPosition;
             return new Order
             {
                 Role = name + ": огонь в упор", Destination = dest, Gait = Gait.Run,
@@ -193,9 +231,13 @@ internal sealed class AssaultRun
         if (has && TacticUtil.Arrived(m, spot, 0.8f))
             _noShotThere[m] = _noShotThere.GetValueOrDefault(m) + period;
         Vector3? avoid = has && _noShotThere.GetValueOrDefault(m) > 0.6f ? spot : null;
-        if (!has || _attackAge[m] >= 1f || avoid is not null || (has && !ShotFrom(s, spot, m)))
+        if (_blockedAttack.TryGetValue(m, out var rejected) && s.Time < rejected.Until)
+            avoid = rejected.Point;
+        if (!has || _attackAge[m] >= 1f || (avoid is { } av && Squad.FlatDistance(spot, av) < 1.5f)
+            || (has && !ShotFrom(s, spot, m)))
         {
-            spot = AttackPoint(s, m, avoid) ?? s.World.SnapToNav(flatTarget + toMe * 4f);
+            spot = AttackPoint(s, m, avoid, _shortPush ? ShortMaxPath : float.PositiveInfinity)
+                ?? (blocked || _shortPush ? m.GlobalPosition : s.World.SnapToNav(flatTarget + toMe * 4f));
             _attack[m] = spot;
             _attackAge[m] = 0f;
             _noShotThere[m] = 0f;
@@ -212,11 +254,13 @@ internal sealed class AssaultRun
     /// из таких — ближайшая к бойцу (короткий обход укрытия). Если цель закрыта с двух сторон, годится
     /// любая доступная сторона.
     /// </summary>
-    private static Vector3? AttackPoint(Squad s, NpcAgent m, Vector3? avoid)
+    private static Vector3? AttackPoint(Squad s, NpcAgent m, Vector3? avoid, float maxPath = float.PositiveInfinity)
     {
         var t = new Vector3(s.TargetPos.X, 0f, s.TargetPos.Z);
         Vector3? best = null;
         var bestCost = float.MaxValue;
+        var claimed = s.ClaimedExcept(m);
+        var map = m.GetWorld3D().NavigationMap;
         foreach (var r in new[] { 4.5f, 3.5f, 6f })
             for (var i = 0; i < 20; i++)
             {
@@ -226,8 +270,37 @@ internal sealed class AssaultRun
                     continue;
                 if (avoid is { } av && Squad.FlatDistance(av, p) < 1.5f)
                     continue;
-                var cost = Squad.FlatDistance(p, m.GlobalPosition) + Mathf.Abs(r - 4.5f) * 0.5f;
+                if (claimed.Any(q => Squad.FlatDistance(q, p) < 1.2f))
+                    continue;
+                var distance = Squad.FlatDistance(p, m.GlobalPosition);
+                if (distance > maxPath)
+                    continue;
+                var cost = distance + Mathf.Abs(r - 4.5f) * 0.5f;
                 if (cost >= bestCost || !ShotFrom(s, p, m))
+                    continue;
+                var path = NavigationServer3D.MapGetPath(map, m.GlobalPosition, p, true);
+                if (path.Length < 2 || Squad.FlatDistance(path[^1], p) > 0.6f)
+                    continue;
+                var pathLength = 0f;
+                for (var j = 1; j < path.Length; j++)
+                    pathLength += Squad.FlatDistance(path[j - 1], path[j]);
+                if (pathLength > maxPath)
+                    continue;
+                cost = pathLength + Mathf.Abs(r - 4.5f) * 0.5f;
+                // Штраф за проход через союзника на первых метрах пути.
+                var firstLeg = path[1] - path[0];
+                firstLeg.Y = 0f;
+                if (firstLeg.LengthSquared() > 0.01f)
+                    foreach (var ally in s.Fighters.Where(x => x != m))
+                    {
+                        var relative = ally.GlobalPosition - path[0];
+                        relative.Y = 0f;
+                        var along = relative.Dot(firstLeg.Normalized());
+                        if (along > 0f && along < Mathf.Min(3f, firstLeg.Length())
+                            && (relative - firstLeg.Normalized() * along).Length() < 0.9f)
+                            cost += 6f;
+                    }
+                if (cost >= bestCost)
                     continue;
                 bestCost = cost;
                 best = p;
@@ -285,7 +358,7 @@ internal sealed class AssaultRun
         {
             Role = there ? name + ": рывок, пауза" : name + ": рывок",
             Destination = _hop[m], Gait = Gait.Run, FireWhileMoving = true, Stance = Stance.Peek,
-            PeekTime = 0.8f, PeekPause = 0.2f,
+            PeekTime = 1.6f, PeekPause = 0.65f,
         };
     }
 }
@@ -488,8 +561,8 @@ public sealed class BoundingOverwatchTactic : PeriodicTactic
                         Destination = _hold[m],
                         Stance = Stance.Peek,
                         // прикрывающий выглядывает часто и надолго — подавляет цель
-                        PeekTime = partnerMoving ? 1.5f : 1.1f,
-                        PeekPause = partnerMoving ? 0.2f : 0.6f,
+                        PeekTime = partnerMoving ? 2.6f : 1.9f,
+                        PeekPause = partnerMoving ? 0.8f : 1.0f,
                     });
                 }
             }
@@ -619,7 +692,7 @@ public sealed class FlankTactic : PeriodicTactic
         s.Give(_pinner, new Order
         {
             Role = "Сковывает огнём из укрытия", Destination = _pinPoint, FireWhileMoving = true,
-            Stance = Stance.Peek, PeekTime = 1.4f, PeekPause = 0.3f,
+            Stance = Stance.Peek, PeekTime = 2.6f, PeekPause = 0.8f,
         });
 
         var flankers = _angle.Keys.Where(m => !m.IsDead && !s.Brave.IsOut(m)).ToList();
@@ -679,7 +752,7 @@ public sealed class FlankTactic : PeriodicTactic
             s.Give(m, new Order
             {
                 Role = "Атакует с фланга", Destination = _dest[m], FireWhileMoving = true, Stance = Stance.Peek,
-                PeekTime = 1.2f, PeekPause = 0.3f, KeepAway = 7f,
+                PeekTime = 2.4f, PeekPause = 0.9f, KeepAway = 7f,
             });
         }
         if (_phaseTime > 18f)
@@ -763,8 +836,8 @@ public abstract class DefensiveBase : PeriodicTactic
             // по пути в укрытие — отстреливаться, а не молча бежать
             FireWhileMoving = true,
             // прикрывая вылазку, выглядывает чаще и дольше — давит цель огнём
-            PeekTime = covering ? 1.4f : 0.9f,
-            PeekPause = covering ? 0.3f : 0.7f,
+            PeekTime = covering ? 2.6f : 1.7f,
+            PeekPause = covering ? 0.8f : 1.4f,
         });
     }
 }
@@ -808,21 +881,21 @@ public sealed class BraveLayer
     public static float Patience(float brave) => 10f + (1f - brave) * 10f;
     public static float RetreatBelow(float brave) => 0.5f - 0.3f * brave;
     /// <summary>Штурм отменяется, только если цель ушла дальше этого (ранение смельчака штурм не прерывает).</summary>
-    public const float AbortDistance = 20f;
-    /// <summary>Порог отбоя для штурма, начатого с дистанции <paramref name="startDist"/>: цель «убежала» — не
-    /// ближе 20 м и на 4 м дальше, чем была на старте (смельчак с дальнего края арены сразу не отменяется).</summary>
-    public static float AbortFrom(float startDist) => Mathf.Max(AbortDistance, startDist + 4f);
+    public const float AbortDistance = 15f;
+    /// <summary>Отбой короткой вылазки при удалении игрока от исходной дистанции.</summary>
+    public static float AbortFrom(float startDist) => Mathf.Clamp(startDist + 4f, 10f, AbortDistance);
     private float _abortFar = AbortDistance;
 
     /// <summary>Сколько вылазок смельчаков начато за раунд (для отчёта).</summary>
     public static int SortiesStarted;
 
     private readonly Dictionary<NpcAgent, float> _brave = new();
-    private readonly AssaultRun _assault = new(push: true); // штурм до конца: огневая позиция, обход укрытия
+    private readonly AssaultRun _assault = new(push: true, shortPush: true);
     private NpcAgent? _out;
     private float _restUntil = -1f;
     private float _lastHp;
     private float _sinceResult;
+    private Vector3 _sortieTargetAt;
 
     public bool Active => _out is not null;
     public bool IsOut(NpcAgent m) => _out == m;
@@ -850,9 +923,13 @@ public sealed class BraveLayer
         _sinceResult = 0f;
     }
 
-    private NpcAgent? Candidate(Squad s, bool provoked) => s.Fighters
-        .Where(m => (provoked || Bravery(m) >= BraveFrom) && m.Health > m.MaxHealth * (provoked ? 0.3f : 0.5f))
-        .OrderByDescending(Bravery).FirstOrDefault();
+    private IEnumerable<NpcAgent> Candidates(Squad s, bool provoked) => s.Fighters
+        .Where(m => s.Tactic is not RolesTactic roles || (roles.RoleOf(m) == RolesTactic.Role.Engager
+              && s.OrderFor(m).Role.StartsWith("Давящий")))
+        .OrderBy(m => TacticUtil.DistToTarget(s, m)).Take(3)
+        .Where(m => TacticUtil.DistToTarget(s, m) <= AssaultRun.ShortStartRange
+            && (provoked || Bravery(m) >= BraveFrom) && m.Health > m.MaxHealth * (provoked ? 0.3f : 0.5f))
+        .OrderBy(m => TacticUtil.DistToTarget(s, m) - 3f * Bravery(m));
 
     /// <summary>Вызывается после плана тактики: смельчак на вылазке получает приказ штурма поверх него.</summary>
     public void Apply(Squad s, float period)
@@ -869,7 +946,8 @@ public sealed class BraveLayer
                 _out = null;
                 _restUntil = s.Time + 6f;
             }
-            else if (s.Target.IsDead || TacticUtil.DistToTarget(s, o) > _abortFar)
+            else if (s.Target.IsDead || TacticUtil.DistToTarget(s, o) > _abortFar
+                || Squad.FlatDistance(_sortieTargetAt, s.TargetPos) > 7f)
             {
                 // штурм до конца: ранение не повод вернуться; отбой — только если цель мертва или убежала далеко
                 _out = null;
@@ -879,14 +957,22 @@ public sealed class BraveLayer
 
         var provoked = s.ProvokeSortie;
         s.ProvokeSortie = false;
-        if (_out is null && (provoked || s.Time >= _restUntil) && Candidate(s, provoked) is { } c
-            && (provoked || _sinceResult > Patience(Bravery(c))))
+        if (_out is null && (provoked || s.Time >= _restUntil)
+            && Candidates(s, provoked).Any(m => provoked || _sinceResult > Patience(Bravery(m))))
         {
-            _out = c;
-            _abortFar = AbortFrom(TacticUtil.DistToTarget(s, c));
-            _assault.Forget(c);
-            _sinceResult = 0f;
-            SortiesStarted++;
+            var candidate = Candidates(s, provoked).FirstOrDefault(m =>
+                (provoked || _sinceResult > Patience(Bravery(m))) && AssaultRun.CanStartShortAttack(s, m));
+            if (candidate is { } c)
+            {
+                _out = c;
+                _abortFar = AbortFrom(TacticUtil.DistToTarget(s, c));
+                _sortieTargetAt = s.TargetPos;
+                _assault.Forget(c);
+                _sinceResult = 0f;
+                SortiesStarted++;
+            }
+            else
+                _restUntil = s.Time + 1f;
         }
 
         if (_out is { } m)
@@ -901,8 +987,8 @@ public sealed class BraveLayer
     {
         if (_out is { } o)
             return $"боец {s.Members.ToList().IndexOf(o) + 1} на штурме";
-        if (Candidate(s, false) is not { } c)
-            return "годных смельчаков нет (P — отправит самого смелого)";
+        if (Candidates(s, false).FirstOrDefault() is not { } c)
+            return "рядом нет подходящих смельчаков";
         var wait = Mathf.Max(Patience(Bravery(c)) - _sinceResult, _restUntil - s.Time);
         return $"боец {s.Members.ToList().IndexOf(c) + 1} (смелость {Bravery(c) * 100f:0}%) пойдёт через {Mathf.Max(0f, wait):0} с без попаданий";
     }

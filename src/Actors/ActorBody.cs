@@ -130,9 +130,26 @@ public partial class ActorBody : CharacterBody3D, IDamageable
 
     /// <summary>Высота глаз — отсюда проверяется видимость.</summary>
     public Vector3 EyePosition => GlobalPosition + Vector3.Up * (IsCrouching ? 1.05f : 1.6f);
-    /// <summary>Откуда вылетает огненный шар (у правого плеча, чуть впереди).</summary>
-    public Vector3 MuzzlePosition =>
-        GlobalPosition + Vector3.Up * (IsCrouching ? 0.95f : 1.4f) + Facing * 0.55f + Facing.Cross(Vector3.Up) * 0.2f;
+    // Слой 3 закрывает просветы в укрытиях для оружия и зрения, сохраняя физику движения.
+    public const uint ShotCoverMask = 4;
+    public const uint ShotWorldMask = 1 | ShotCoverMask;
+
+    /// <summary>Не выносить ствол сквозь стену при стрельбе вплотную.</summary>
+    public Vector3 MuzzlePosition
+    {
+        get
+        {
+            var origin = GlobalPosition + Vector3.Up * (IsCrouching ? 0.95f : 1.4f);
+            var offset = Facing * 0.55f + Facing.Cross(Vector3.Up) * 0.2f;
+            using var ray = PhysicsRayQueryParameters3D.Create(origin, origin + offset, ShotWorldMask);
+            ray.HitFromInside = true;
+            var hit = GetWorld3D().DirectSpaceState.IntersectRay(ray);
+            if (hit.Count == 0)
+                return origin + offset;
+            var distance = origin.DistanceTo((Vector3)hit["position"]);
+            return origin + offset.Normalized() * Mathf.Max(0f, distance - 0.02f);
+        }
+    }
 
     /// <summary>Куда целиться в этого персонажа.</summary>
     public Vector3 CenterMass => GlobalPosition + Vector3.Up * (IsCrouching ? 0.7f : 1.1f);

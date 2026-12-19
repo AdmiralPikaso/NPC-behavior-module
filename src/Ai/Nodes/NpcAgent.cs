@@ -4,6 +4,7 @@ using Zero.Actors;
 using Zero.Ai.Actions;
 using Zero.Ai.Navigation;
 using Zero.Ai.Stealth;
+using Zero.Ai.Tactics;
 
 namespace Zero.Ai.Nodes;
 
@@ -19,6 +20,8 @@ public enum NpcBehaviour
 }
 
 public enum NavResult { NotReady, Moving, Arrived, Unreachable }
+
+public enum NpcLabelMode { Full, RoleAndHealth, HealthOnly }
 
 /// <summary>
 /// NPC: тело с общим слоем действий (<see cref="ActorBody"/>) плюс навигация
@@ -182,16 +185,25 @@ public partial class NpcAgent : ActorBody
 		if (_label is null)
 			return;
 		var hp = $"HP {Health:0}/{MaxHealth:0}";
-		if (_brain is StealthBrain sb && ShowLabelDetails)
+		if (_brain is StealthBrain sb && LabelMode == NpcLabelMode.Full)
 			hp = $"подозрение {sb.Awareness.Suspicion:0}   {hp}";
-		_label.Text = IsDead ? "Повержен"
-			: !ShowLabelDetails ? hp
-			: _brain switch
+		var role = _brain switch
+		{
+			CombatOrderAction combat => combat.RoleName,
+			StealthBrain stealth => stealth.RoleName,
+			_ => "",
+		};
+		_label.Text = LabelMode switch
+		{
+			NpcLabelMode.HealthOnly => hp,
+			NpcLabelMode.RoleAndHealth => IsDead || role.Length == 0 ? hp : $"{role}\n{hp}",
+			_ => IsDead ? "Повержен" : _brain switch
 			{
 				SequenceAction seq => $"{seq.Name}\n{hp}",
 				null => hp,
 				_ => $"{_brain.Name}\n{hp}",
-			};
+			},
+		};
 		// цвет подписи = уровень тревоги (читаемость для игрока, как индикатор в Assassin's Creed)
 		_label.Modulate = Alert switch
 		{
@@ -203,9 +215,9 @@ public partial class NpcAgent : ActorBody
 	}
 
 	/// <summary>
-	/// Показывать над NPC роль и состояние; false — только HP (на арене переключается вместе с текстом, клавиша H).
+	/// Режим подписей над NPC (на арене переключается клавишей H).
 	/// </summary>
-	public static bool ShowLabelDetails { get; set; } = true;
+	public static NpcLabelMode LabelMode { get; set; } = NpcLabelMode.Full;
 
 	/// <summary>Состояние тревоги (ставит <see cref="StealthBrain"/>; без стелса — Calm).</summary>
 	public AlertState Alert { get; set; } = AlertState.Calm;

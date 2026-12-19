@@ -100,6 +100,7 @@ public partial class Fireball : Node3D
             return;
         }
         using var query = PhysicsRayQueryParameters3D.Create(from, to);
+        query.HitFromInside = true;
         if (_exclude.IsValid)
             query.Exclude = new() { _exclude };
         var hit = GetWorld3D().DirectSpaceState.IntersectRay(query);
@@ -140,6 +141,14 @@ public partial class Fireball : Node3D
             return null;
         var id = (ulong)info["collider_id"];
         var obj = GodotObject.InstanceFromId(id);
+        // Помощь при прицеливании не должна доставать цель через укрытие.
+        if (obj is Zero.Actors.ActorBody actor)
+        {
+            using var sight = PhysicsRayQueryParameters3D.Create(from, actor.CenterMass, Zero.Actors.ActorBody.ShotWorldMask);
+            sight.HitFromInside = true;
+            if (space.IntersectRay(sight).Count > 0)
+                return null;
+        }
         return obj is null ? null : (at, obj);
     }
 

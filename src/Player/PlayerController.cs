@@ -25,6 +25,7 @@ public partial class PlayerController : ActorBody
 
 	/// <summary>Если задан, игроком управляет бот, а не ввод.</summary>
 	public IPlayerBrain? Bot { get; set; }
+	public bool ShowHealthOnly { get; set; }
 
 	private ThirdPersonCamera _camera = null!;
 	private Camera3D? _view;
@@ -134,7 +135,7 @@ public partial class PlayerController : ActorBody
 		_camera.Position = camPos;
 
 		if (_hud is not null)
-			_hud.Text = IsDead
+			_hud.Text = ShowHealthOnly ? $"HP {Health:0}/{MaxHealth:0}" : IsDead
 				? $"Повержен — возрождение через {_respawnLeft:0.0} с"
 				: $"HP {Health:0}/{MaxHealth:0}   {(IsReloading ? $"перезарядка магазина {ReloadLeft:0.0} с" : CanFire ? "огонь готов" : $"перезарядка {FireCooldownLeft:0.0} с")}";
 	}

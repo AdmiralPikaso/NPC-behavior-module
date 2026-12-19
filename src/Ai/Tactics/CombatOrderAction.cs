@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Godot;
 using Zero.Actors;
 using Zero.Ai.Actions;
@@ -42,9 +43,21 @@ public sealed class CombatOrderAction : NpcAction
     private Peek _peek = Peek.Hidden;
     private float _peekUp;
     private float _peekCooldown;
+    private float _peekAimLeft;
+    private float _peekWithoutPermission;
+    private bool _hitRetreatPending;
+    private float _hitReactionLeft;
     private Vector3? _peekSpot;
     private Vector3? _peekSpotFor;
     private float _peekSpotAge;
+    private Vector3 _peekTargetAt;
+    private readonly List<Vector3> _failedPeeks = new();
+    private bool _peekHadLine;
+    public bool HasPeekOpportunity => _peekSpot is not null;
+    public bool LastHitWhileHidden { get; private set; }
+    public bool RecentlyHit => _sinceHit < 1.5f;
+    public float LastTargetHitAt { get; private set; } = -999f;
+    public float LastTargetShotAt { get; private set; } = -999f;
 
     // уход из-под огня
     private Vector3? _evadeTo;
@@ -67,8 +80,23 @@ public sealed class CombatOrderAction : NpcAction
     public bool Peeking => _peek != Peek.Hidden;
     /// <summary>Сколько секунд боец пытается идти, но стоит на месте.</summary>
     public float StuckTime { get; private set; }
+    private Vector3? _lastNavPosition;
     /// <summary>Вероятность попадания последнего выстрела (для подписи и отчётов).</summary>
     public float LastHitChance { get; private set; }
+
+    /// <summary>Роль без текущего манёвра и отладочной информации.</summary>
+    public string RoleName
+    {
+        get
+        {
+            var role = _order.Role;
+            var detail = role.IndexOf(':');
+            if (detail >= 0)
+                role = role[..detail];
+            var bravery = role.IndexOf(" (смелость ", System.StringComparison.Ordinal);
+            return bravery >= 0 ? role[..bravery] : role;
+        }
+    }
 
     public override string Name
     {
@@ -100,13 +128,38 @@ public sealed class CombatOrderAction : NpcAction
 
     private void OnDamaged(ActorBody a, float amount, Node? source)
     {
+        if (source == _squad.Target)
+            LastTargetHitAt = _squad.Time;
+        LastHitWhileHidden = source == _squad.Target && _peek == Peek.Hidden && a.IsCrouching
+            && _order.Destination is { } spot && Squad.FlatDistance(a.GlobalPosition, spot) < 0.6f;
+        if (!_order.Push && _peek is (Peek.Up or Peek.SideOut))
+        {
+            // Дать бойцу время отреагировать на одиночное попадание. Второе попадание
+            // до завершения реакции или критическое здоровье заставляют скрыться сразу.
+            _hitReactionLeft = _hitRetreatPending || a.Health <= a.MaxHealth * 0.3f
+                ? 0f : RandomRange(0.18f, 0.30f);
+            _hitRetreatPending = true;
+        }
+        else if (_order.HideWhenHit && !_order.Push && _peek is (Peek.Hidden or Peek.SideBack))
+        {
+            _hitReactionLeft = 0f;
+            _hitRetreatPending = true;
+        }
         _sinceHit = 0f;
     }
-    private void OnShotAt(ActorBody a, ActorBody shooter) => _sinceShotAt = 0f;
+    private void OnShotAt(ActorBody a, ActorBody shooter)
+    {
+        _sinceShotAt = 0f;
+        if (shooter == _squad.Target)
+            LastTargetShotAt = _squad.Time;
+    }
 
     public override ActionStatus Tick(NpcAgent npc, float dt)
     {
         _order = _squad.OrderFor(npc);
+        var movedDistance = _lastNavPosition is { } previous
+            ? Squad.FlatDistance(previous, npc.GlobalPosition) : float.MaxValue;
+        _lastNavPosition = npc.GlobalPosition;
         _sinceHit += dt;
         _sinceShotAt += dt;
         _supportLeft -= dt;
@@ -142,10 +195,20 @@ public sealed class CombatOrderAction : NpcAction
         var flanked = FlankedTime > 0.3f;
         var hurt = _sinceHit < 1.5f && seen && _peek == Peek.Hidden;
         // с флагом попадание не поднимает бойца отбиваться: он прячется (самооборона — только вплотную и при обходе)
-        SelfDefense = close || flanked || (hurt && !hide);
-        // вплотную не прячется: стоит и стреляет до конца
-        if (hide && !close && _sinceHit <= dt)
-            DuckAfterHit(npc);
+        SelfDefense = !_order.SilentAmbush && (close || flanked || (hurt && !hide));
+        // Вплотную и на штурме сохранена самооборона. В остальных случаях
+        // одиночное попадание прерывает выглядывание после короткой реакции.
+        if (_hitRetreatPending)
+        {
+            _hitReactionLeft -= dt;
+            if (close || push)
+                _hitRetreatPending = false;
+            else if (_hitReactionLeft <= 0f)
+            {
+                DuckAfterHit(npc);
+                _hitRetreatPending = false;
+            }
+        }
 
         // ранен на открытом месте, стоя по приказу, — уйти в ближайшее укрытие
         // (но не вплотную — убегать бесполезно — и не на штурме)
@@ -169,7 +232,13 @@ public sealed class CombatOrderAction : NpcAction
         }
 
         // ───── движение ─────
-        UpdatePeekSpot(dest, dt);
+        UpdatePeekSpot(npc, dest, dt);
+        if (_peek == Peek.SideOut)
+        {
+            _sideOutFor += dt;
+            if (_sideOutFor > _order.PeekTime + 1.2f)
+                FailPeek();
+        }
         Vector3? navTarget = dest;
         var gait = _order.Gait;
         if (_evadeTo is { } ev)
@@ -183,7 +252,7 @@ public sealed class CombatOrderAction : NpcAction
         }
         // бой вплотную: приказ уйти дальше от цели (смена укрытия, отход раненого) не исполняется — боец
         // остаётся и дерётся (стрейфом, если нечем укрыться). Это правило уровня бойца, для всех тактик.
-        var holdGround = close && navTarget is { } goingTo
+        var holdGround = close && !_order.YieldForAlly && navTarget is { } goingTo
                          && Squad.FlatDistance(goingTo, target.GlobalPosition) > dist + 0.5f;
         if (holdGround)
             navTarget = null;
@@ -195,17 +264,35 @@ public sealed class CombatOrderAction : NpcAction
             var r = npc.NavigateTo(nt, gait, _peek == Peek.Hidden && _order.Stance == Stance.Stand ? 0.6f : 0.3f);
             moving = r == NavResult.Moving;
             // приказано идти, а боец стоит (упёрся в своего, точка занята) — сигнал тактике
-            StuckTime = moving && npc.HorizontalSpeed < 0.4f ? StuckTime + dt : 0f;
-            if (_peek == Peek.SideOut && r != NavResult.Moving)
+            StuckTime = (moving && movedDistance < dt * 0.4f || r == NavResult.Unreachable)
+                ? StuckTime + dt : 0f;
+            if (_peek == Peek.SideOut && r == NavResult.Arrived)
             {
                 _peek = Peek.Up; // вышел из-за края
-                _peekUp = _order.PeekTime;
+                BeginPeekEpisode();
             }
-            if (_peek == Peek.SideBack && r != NavResult.Moving)
+            else if (_peek == Peek.SideOut && r == NavResult.Unreachable)
+                FailPeek();
+            if (_peek == Peek.SideBack && r == NavResult.Arrived)
+            {
                 _peek = Peek.Hidden;
+                _peekSpotAge = float.MaxValue;
+            }
+            else if (_peek == Peek.SideBack && (r == NavResult.Unreachable || StuckTime > 1.5f))
+            {
+                if (_peekSpot is { } failed)
+                    _failedPeeks.Add(failed);
+                _peek = Peek.Hidden;
+                _peekSpot = null;
+                _peekSpotAge = float.MaxValue;
+                NoShotTime = Mathf.Max(NoShotTime, 3.6f);
+            }
         }
         else
+        {
             npc.StopMoving();
+            StuckTime = 0f;
+        }
 
         // вблизи на месте — не стоять мишенью, а смещаться боком, отстреливаясь
         if (close && !moving && _peek == Peek.Hidden && _evadeTo is null)
@@ -261,12 +348,26 @@ public sealed class CombatOrderAction : NpcAction
         }
 
         // нет выстрела ни сейчас, ни из точки выглядывания — тактике пора сменить позицию
-        if (aimPart is null && !moving && atDest && _peekSpot is null)
+        if (_peek == Peek.Up && aimPart is not null)
+            _peekHadLine = true;
+        // Отсчёт подготовки выстрела идёт после появления реальной линии огня
+        // и разворота к цели, а не пока NPC ещё бежит за край укрытия.
+        var facing = npc.IsFacing(target.GlobalPosition, 12f);
+        if (_peek == Peek.Up && mayFire && facing)
+            _peekAimLeft = Mathf.Max(0f, _peekAimLeft - dt);
+        var peekReady = _peek switch
+        {
+            Peek.SideOut or Peek.SideBack => false,
+            Peek.Up => _peekAimLeft <= 0f,
+            _ => !holdsCover || _order.Stance != Stance.Peek || _peekCooldown <= 0f,
+        };
+        if (aimPart is null && !moving && atDest && !HasPeekOpportunity && _peek == Peek.Hidden)
             NoShotTime += dt;
-        else if (aimPart is not null || moving)
+        else if (aimPart is not null || moving && _peek == Peek.Hidden)
             NoShotTime = 0f;
 
-        if (mayFire && npc.CanFire && npc.IsFacing(target.GlobalPosition, 12f) && (!support || _supportLeft <= 0f))
+        if (mayFire && npc.CanFire && facing && (SelfDefense || peekReady)
+            && (!support || _supportLeft <= 0f))
         {
             var odds = AccuracyModel.Evaluate(world, npc, target, _aimTime, moving);
             // первый выстрел после обнаружения — предупредительный промах
@@ -286,7 +387,7 @@ public sealed class CombatOrderAction : NpcAction
                     CombatStats.SupportHits++;
             }
             if (_peek == Peek.Up)
-                _peekUp = Mathf.Min(_peekUp, 0.25f); // выстрелил — скоро назад
+                _peekUp = Mathf.Max(_peekUp, 0.40f); // после последнего выстрела не исчезать за укрытием мгновенно
         }
         return ActionStatus.Running;
     }
@@ -296,7 +397,28 @@ public sealed class CombatOrderAction : NpcAction
     private bool _warningShotDone;
     private float _sideOutFor;
 
-    /// <summary>Попали — прервать выглядывание и сесть в укрытие; следующее выглядывание не раньше чем через 1,75 с.</summary>
+    private float RandomRange(float min, float max) =>
+        Mathf.Lerp(min, max, (float)_squad.TimingRng.NextDouble());
+
+    private void BeginPeekEpisode()
+    {
+        _peekUp = Mathf.Max(0.9f, _order.PeekTime + RandomRange(-0.2f, 0.2f));
+        _peekAimLeft = RandomRange(0.30f, 0.45f);
+        _peekWithoutPermission = 0f;
+        _peekHadLine = false;
+    }
+
+    private void ReturnToCover(NpcAgent npc)
+    {
+        var side = _peekSpot is { } p && Squad.FlatDistance(p, _peekSpotFor ?? p) > 0.35f;
+        _peek = side ? Peek.SideBack : Peek.Hidden;
+        if (!side)
+            npc.SetCrouching(true);
+        var pause = Mathf.Max(0.4f, _order.PeekPause + RandomRange(-0.15f, 0.15f));
+        _peekCooldown = Mathf.Max(_peekCooldown, Suppressed ? pause * 2f : pause);
+    }
+
+    /// <summary>После реакции на попадание прервать выглядывание и дать укрытию не менее 1,75 с.</summary>
     private void DuckAfterHit(NpcAgent npc)
     {
         if (_peek is Peek.SideOut or Peek.Up)
@@ -309,26 +431,48 @@ public sealed class CombatOrderAction : NpcAction
         _peekCooldown = Mathf.Max(_peekCooldown, 1.75f);
     }
 
-    private void UpdatePeekSpot(Vector3? dest, float dt)
+    private void FailPeek()
+    {
+        if (_peekSpot is { } p)
+            _failedPeeks.Add(p);
+        var side = _peekSpot is { } point && Squad.FlatDistance(point, _peekSpotFor ?? point) > 0.35f;
+        _peek = side ? Peek.SideBack : Peek.Hidden;
+        _peekSpot = null;
+        _peekSpotAge = float.MaxValue;
+        _peekCooldown = Mathf.Max(_peekCooldown, _order.PeekPause);
+    }
+
+    private void UpdatePeekSpot(NpcAgent npc, Vector3? dest, float dt)
     {
         _peekSpotAge += dt;
         if (dest is not { } d || _order.Stance != Stance.Peek)
         {
             _peekSpot = null;
             _peekSpotFor = null;
-            if (_peek != Peek.Hidden && _peek != Peek.SideBack)
-                _peek = Peek.Hidden;
+            _peek = Peek.Hidden;
+            _failedPeeks.Clear();
             return;
         }
         var changed = _peekSpotFor is not { } f || Squad.FlatDistance(f, d) > 0.3f;
         if (changed)
+        {
             _peek = Peek.Hidden;
+            NoShotTime = 0f;
+            _failedPeeks.Clear();
+        }
+        var targetMoved = Squad.FlatDistance(_peekTargetAt, _squad.TargetPos) > 1.2f;
+        if (targetMoved && _peek == Peek.Hidden)
+        {
+            _failedPeeks.Clear();
+            _peekSpotAge = float.MaxValue;
+        }
         // пока боец снаружи, точку не пересчитываем, чтобы не дёргался
         if ((changed || _peekSpotAge > 1f) && _peek == Peek.Hidden)
         {
-            _peekSpot = _squad.World.PeekSpot(d, _squad.TargetPos);
+            _peekSpot = _squad.World.CombatPeekSpot(d, _squad.Target, npc.GetRid(), _failedPeeks);
             _peekSpotFor = d;
             _peekSpotAge = 0f;
+            _peekTargetAt = _squad.TargetPos;
         }
     }
 
@@ -421,14 +565,17 @@ public sealed class CombatOrderAction : NpcAction
                     return;
                 }
                 npc.SetCrouching(true);
-                if (_peekCooldown <= 0f && !Suppressed && npc.CanFire && _order.FireAllowed && _peekSpot is { } ps)
+                if (_peekCooldown <= 0f && !Suppressed && npc.CanFire && _order.FireAllowed
+                    && (_squad.MayShoot(npc) || _order.SupportFire && _supportLeft <= 0f)
+                    && _peekSpot is { } ps)
                 {
+                    _peekHadLine = false;
                     if (Squad.FlatDistance(ps, _peekSpotFor ?? ps) < 0.35f)
                     {
                         npc.SetCrouching(false); // низкое укрытие — просто встать
                         CombatStats.PeekUp++;
                         _peek = Peek.Up;
-                        _peekUp = _order.PeekTime;
+                        BeginPeekEpisode();
                     }
                     else
                     {
@@ -440,25 +587,23 @@ public sealed class CombatOrderAction : NpcAction
                 break;
             case Peek.SideOut:
                 npc.SetCrouching(false);
-                // с флагом «прятаться»: до края не дошёл за отведённое время — не торчать на открытом месте
-                _sideOutFor += dt;
-                if (_order.HideWhenHit && _sideOutFor > _order.PeekTime + 0.8f)
-                {
-                    _peek = Peek.SideBack;
-                    _peekCooldown = _order.PeekPause;
-                }
                 break;
             case Peek.Up:
                 npc.SetCrouching(false);
                 _peekUp -= dt;
-                // спрятаться после выстрела, по таймеру или сразу после попадания по себе
-                if (_peekUp <= 0f || _sinceHit < 0.15f)
+                var hasPermission = SelfDefense || (_order.FireAllowed && (_squad.MayShoot(npc) || _order.SupportFire));
+                _peekWithoutPermission = hasPermission ? 0f : _peekWithoutPermission + dt;
+                // Завершить огневой эпизод по таймеру или после потери права огня.
+                // Попадание обрабатывается отдельно, с задержкой реакции.
+                if (_peekUp <= 0f || _peekWithoutPermission > 0.4f)
                 {
-                    var side = _peekSpot is { } p && Squad.FlatDistance(p, _peekSpotFor ?? p) > 0.35f;
-                    _peek = side ? Peek.SideBack : Peek.Hidden;
-                    if (!side)
-                        npc.SetCrouching(true);
-                    _peekCooldown = Suppressed ? _order.PeekPause * 2f : _order.PeekPause;
+                    if (_peekUp <= 0f && !_peekHadLine && !canHitNow && !_hitRetreatPending
+                        && _sinceHit >= 0.15f && !Suppressed && hasPermission)
+                    {
+                        FailPeek();
+                        break;
+                    }
+                    ReturnToCover(npc);
                 }
                 break;
             case Peek.SideBack:

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Godot;
+using Zero.Actors;
 
 namespace Zero.Ai.Tactics;
 
@@ -14,7 +15,7 @@ public readonly record struct CoverPoint(Vector3 Position, Vector3 Normal, float
 public sealed class TacticalWorld
 {
     /// <summary>Слой статической геометрии (препятствия). Персонажи — на слое 2.</summary>
-    public const uint WorldMask = 1;
+    public const uint WorldMask = 1 | ActorBody.ShotCoverMask;
     public const uint ActorMask = 2;
 
     public IReadOnlyList<CoverPoint> CoverPoints => _cover;
@@ -37,7 +38,8 @@ public sealed class TacticalWorld
         foreach (var node in root.FindChildren("*", "CollisionShape3D", true, false))
         {
             var shapeNode = (CollisionShape3D)node;
-            if (shapeNode.GetParent() is not StaticBody3D || shapeNode.Shape is not BoxShape3D box)
+            if (shapeNode.GetParent() is not StaticBody3D body || (body.CollisionLayer & ActorBody.ShotCoverMask) != 0 ||
+                shapeNode.Shape is not BoxShape3D box)
                 continue;
             var xf = shapeNode.GlobalTransform;
             var half = box.Size / 2f;
@@ -209,10 +211,43 @@ public sealed class TacticalWorld
     /// </summary>
     public Vector3? PeekSpot(Vector3 spot, Vector3 targetFeet)
     {
+        foreach (var p in PeekPositions(spot, targetFeet, SideOffsets))
+            if (SeesAnyPart(p + Vector3.Up * 1.6f, targetFeet))
+                return p;
+        return null;
+    }
+
+    /// <summary>Проверка точки выглядывания с высоты ствола и по реальному телу цели.</summary>
+    public Vector3? CombatPeekSpot(Vector3 spot, Zero.Actors.ActorBody target, Rid self,
+        IReadOnlyList<Vector3> rejected)
+    {
+        foreach (var p in PeekPositions(spot, target.GlobalPosition, CombatSideOffsets))
+        {
+            bool failed = false;
+            foreach (var previous in rejected)
+                if (Squad.FlatDistance(p, previous) < 0.25f)
+                {
+                    failed = true;
+                    break;
+                }
+            if (failed)
+                continue;
+            var facing = target.GlobalPosition - p;
+            facing.Y = 0f;
+            facing = facing.Normalized();
+            var muzzle = p + Vector3.Up * 1.4f + facing * 0.55f + facing.Cross(Vector3.Up) * 0.2f;
+            if (ClearLine(p + Vector3.Up * 1.4f, muzzle) && VisiblePart(muzzle, target, self) is not null)
+                return p;
+        }
+        return null;
+    }
+
+    private IEnumerable<Vector3> PeekPositions(Vector3 spot, Vector3 targetFeet, float[] offsets)
+    {
         var cover = CoverAt(spot);
         var low = cover is null || cover.Value.ObstacleHeight < HighCover;
-        if (low && SeesAnyPart(spot + Vector3.Up * 1.6f, targetFeet))
-            return spot;
+        if (low)
+            yield return spot;
         Vector3 tangent;
         if (cover is { } c)
             tangent = c.Normal.Cross(Vector3.Up).Normalized();
@@ -221,21 +256,20 @@ public sealed class TacticalWorld
             var to = targetFeet - spot;
             to.Y = 0f;
             if (to.LengthSquared() < 0.0001f)
-                return null;
+                yield break;
             tangent = to.Normalized().Cross(Vector3.Up);
         }
-        foreach (var off in SideOffsets)
+        foreach (var off in offsets)
         {
             var p = spot + tangent * off;
             p.Y = spot.Y;
-            if (IsOnNavmesh(p, 0.3f) && ClearLine(spot + Vector3.Up * 1.0f, p + Vector3.Up * 1.0f)
-                && SeesAnyPart(p + Vector3.Up * 1.6f, targetFeet))
-                return p;
+            if (IsOnNavmesh(p, 0.3f) && ClearLine(spot + Vector3.Up * 1.0f, p + Vector3.Up * 1.0f))
+                yield return p;
         }
-        return null;
     }
 
     private static readonly float[] SideOffsets = { 0.9f, -0.9f, 1.3f, -1.3f, 1.7f, -1.7f };
+    private static readonly float[] CombatSideOffsets = { 0.9f, 1.3f, 1.7f, 2.1f, 2.5f, -0.9f, -1.3f, -1.7f, -2.1f, -2.5f };
 
     /// <summary>Видна ли цель стоя из точки (глаза на высоте 1.6 м).</summary>
     public bool CanSeeFrom(Vector3 point, Vector3 targetCenter) =>

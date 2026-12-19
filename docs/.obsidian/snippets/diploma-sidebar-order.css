@@ -1,0 +1,37 @@
+/* Порядок верхнего уровня базы знаний диплома. */
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) {
+    display: flex;
+    flex-direction: column;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > :is(.nav-file, .nav-folder) {
+    order: 100;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > .nav-file:has(> .nav-file-title[data-path="Главная.md"]) {
+    order: 0;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > .nav-folder:has(> .nav-folder-title[data-path="Архитектура"]) {
+    order: 1;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > .nav-folder:has(> .nav-folder-title[data-path="Поведение NPC"]) {
+    order: 2;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > .nav-folder:has(> .nav-folder-title[data-path="Плейтесты"]) {
+    order: 3;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > .nav-folder:has(> .nav-folder-title[data-path="Исследования"]) {
+    order: 4;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > .nav-folder:has(> .nav-folder-title[data-path="Результаты"]) {
+    order: 5;
+}
+
+.nav-files-container > div:has(> :is(.nav-file, .nav-folder)) > .nav-folder:has(> .nav-folder-title[data-path="Литература"]) {
+    order: 6;
+}
