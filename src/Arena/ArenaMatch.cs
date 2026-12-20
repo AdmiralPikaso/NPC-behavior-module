@@ -133,10 +133,11 @@ public partial class ArenaMatch : Node3D
     private static readonly float[] TimeScales = { 0.5f, 1f, 2f };
     private int _timeScaleIndex = 1;
     private int _savedAmmo = -1;
-    /// <summary>Показан ли подробный текст арены (H); HP игрока и врагов видны всегда.</summary>
-    private NpcLabelMode _textMode = NpcLabelMode.Full;
+    /// <summary>H переключает чистый игровой HUD и демонстрацию поведения NPC.</summary>
+    private NpcLabelMode _textMode = NpcLabelMode.Hidden;
     private Label? _hint;
     private PlayOverlay? _overlay;
+    private static bool PresentationBuild => OS.HasFeature("presentation");
 
     private sealed class RoundStats
     {
@@ -172,6 +173,13 @@ public partial class ArenaMatch : Node3D
 
     public override void _Ready()
     {
+        if (Mode == ArenaMode.Play)
+        {
+            NpcAgent.LabelMode = _textMode;
+            NpcAgent.ShowNavigationRoutes = false;
+            if (Player is not null)
+                Player.ShowHealthOnly = true;
+        }
         NavigationRegion?.BakeNavigationMesh(onThread: false);
         _world = new TacticalWorld(this);
         BuildHud();
@@ -226,7 +234,7 @@ public partial class ArenaMatch : Node3D
     {
         if (Mode != ArenaMode.Play || !_ready || @event is not InputEventKey { Pressed: true, Echo: false } key)
             return;
-        if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + Enum.GetValues<TacticKind>().Length)
+        if (!PresentationBuild && key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + Enum.GetValues<TacticKind>().Length)
         {
             _tactic = (TacticKind)(key.Keycode - Key.Key1);
             StartRound();
@@ -235,24 +243,24 @@ public partial class ArenaMatch : Node3D
         {
             StartRound();
         }
-        else if (key.Keycode == Key.P)
+        else if (!PresentationBuild && key.Keycode == Key.P)
         {
             // отправить смельчака на штурм сейчас (заодно включает опцию)
             BraveFighters = true;
             _squad.BraveEnabled = true;
             _squad.ProvokeSortie = true;
         }
-        else if (key.Keycode == Key.B)
+        else if (!PresentationBuild && key.Keycode == Key.B)
         {
             BraveFighters = !BraveFighters;
             _squad.BraveEnabled = BraveFighters;
         }
-        else if (key.Keycode == Key.T)
+        else if (!PresentationBuild && key.Keycode == Key.T)
         {
             MaxShooters = MaxShooters == 0 ? 2 : 0;
             _squad.MaxShooters = MaxShooters;
         }
-        else if (key.Keycode == Key.F1)
+        else if (!PresentationBuild && key.Keycode == Key.F1)
         {
             PlayProfile = !PlayProfile;
             ApplyPlayProfile();
@@ -263,17 +271,10 @@ public partial class ArenaMatch : Node3D
         }
         else if (key.Keycode == Key.H)
         {
-            _textMode = _textMode switch
-            {
-                NpcLabelMode.Full => NpcLabelMode.RoleAndHealth,
-                NpcLabelMode.RoleAndHealth => NpcLabelMode.HealthOnly,
-                _ => NpcLabelMode.Full,
-            };
-            NpcAgent.LabelMode = _textMode;
-            Player!.ShowHealthOnly = _textMode != NpcLabelMode.Full;
-            if (_overlay is not null)
-                _overlay.ShowAmmoText = _textMode == NpcLabelMode.Full;
+            SetHudMode(_textMode == NpcLabelMode.Hidden ? NpcLabelMode.RoleAndHealth : NpcLabelMode.Hidden);
         }
+        else if (key.Keycode == Key.F2 && OS.HasFeature("editor"))
+            SetHudMode(_textMode == NpcLabelMode.Full ? NpcLabelMode.Hidden : NpcLabelMode.Full);
         else if (key.Keycode == Key.G)
         {
             _observer = !_observer;
@@ -292,7 +293,20 @@ public partial class ArenaMatch : Node3D
         {
             Engine.TimeScale = 1.0;
             NpcAgent.LabelMode = NpcLabelMode.Full;
+            NpcAgent.ShowNavigationRoutes = false;
+            if (Player is not null)
+                Player.ShowHealthOnly = false;
         }
+    }
+
+    private void SetHudMode(NpcLabelMode mode)
+    {
+        _textMode = mode;
+        NpcAgent.LabelMode = mode;
+        NpcAgent.ShowNavigationRoutes = mode is NpcLabelMode.RoleAndHealth or NpcLabelMode.Full;
+        Player!.ShowHealthOnly = mode != NpcLabelMode.Full;
+        if (_overlay is not null)
+            _overlay.ShowAmmoText = true;
     }
 
     /// <summary>Игровой профиль включён — быстрое оружие; выключен — исходные значения игрока (как в замерах).</summary>
@@ -419,7 +433,14 @@ public partial class ArenaMatch : Node3D
         }
         else
         {
-            _tactic = StartTactic;
+            _tactic = PresentationBuild ? TacticKind.Roles : StartTactic;
+            if (PresentationBuild)
+            {
+                BraveFighters = false; // встроенные ролевые вылазки остаются частью RolesTactic
+                MaxShooters = 0; // право огня определяет RolesTactic
+                PlayProfile = true;
+                GD.Print("[демо] Тактика «Роли»; переключение тактик и отладочных параметров отключено.");
+            }
             _baseShotDamage = Player.ShotDamage;
             _baseFireCooldown = Player.FireCooldown;
             ApplyPlayProfile();

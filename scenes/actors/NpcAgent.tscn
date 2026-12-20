@@ -31,7 +31,7 @@ path_desired_distance = 0.7
 path_height_offset = 0.5
 target_desired_distance = 0.5
 radius = 0.4
-debug_enabled = true
+debug_enabled = false
 
 [node name="DebugLabel" type="Label3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.15, 0)

@@ -21,7 +21,7 @@ public enum NpcBehaviour
 
 public enum NavResult { NotReady, Moving, Arrived, Unreachable }
 
-public enum NpcLabelMode { Full, RoleAndHealth, HealthOnly }
+public enum NpcLabelMode { Full, RoleAndHealth, HealthOnly, Hidden }
 
 /// <summary>
 /// NPC: тело с общим слоем действий (<see cref="ActorBody"/>) плюс навигация
@@ -52,6 +52,10 @@ public partial class NpcAgent : ActorBody
 
 	private NavigationAgent3D _nav = null!;
 	private Label3D? _label;
+	private MeshInstance3D? _routeVisual;
+	private ImmediateMesh? _routeMesh;
+	private float _routeRefresh;
+	private bool _followingNav;
 	private NpcAction? _brain;
 	private bool _brainStarted;
 
@@ -59,6 +63,7 @@ public partial class NpcAgent : ActorBody
 	{
 		base._Ready();
 		_nav = GetNode<NavigationAgent3D>("NavigationAgent3D");
+		_nav.DebugEnabled = false;
 		_label = GetNodeOrNull<Label3D>("DebugLabel");
 		if (_label is not null)
 		{
@@ -66,6 +71,7 @@ public partial class NpcAgent : ActorBody
 			_label.FontSize = 28;
 			_label.OutlineSize = 6;
 			_label.VerticalAlignment = VerticalAlignment.Bottom;
+			_label.Visible = LabelMode != NpcLabelMode.Hidden;
 		}
 		Brain = BuildDefaultBrain();
 	}
@@ -156,6 +162,7 @@ public partial class NpcAgent : ActorBody
 		toNext.Y = 0f;
 		if (toNext.LengthSquared() > 0.0001f)
 			Move(toNext.Normalized(), gait);
+		_followingNav = true;
 		return NavResult.Moving;
 	}
 
@@ -166,6 +173,7 @@ public partial class NpcAgent : ActorBody
 
 	protected override void BeforeMove(float dt)
 	{
+		_followingNav = false;
 		if (IsDead || _brain is null)
 			return;
 		if (!_brainStarted)
@@ -182,7 +190,11 @@ public partial class NpcAgent : ActorBody
 
 	protected override void AfterMove(float dt)
 	{
+		UpdateRouteVisual(dt);
 		if (_label is null)
+			return;
+		_label.Visible = LabelMode != NpcLabelMode.Hidden;
+		if (!_label.Visible)
 			return;
 		var hp = $"HP {Health:0}/{MaxHealth:0}";
 		if (_brain is StealthBrain sb && LabelMode == NpcLabelMode.Full)
@@ -218,6 +230,58 @@ public partial class NpcAgent : ActorBody
 	/// Режим подписей над NPC (на арене переключается клавишей H).
 	/// </summary>
 	public static NpcLabelMode LabelMode { get; set; } = NpcLabelMode.Full;
+	public static bool ShowNavigationRoutes { get; set; }
+
+	/// <summary>Оставшийся путь навигации. Рендерится обычным мешем, в том числе в release-сборке.</summary>
+	private void UpdateRouteVisual(float dt)
+	{
+		if (!ShowNavigationRoutes || !_followingNav || IsDead)
+		{
+			if (_routeVisual is not null)
+				_routeVisual.Visible = false;
+			_routeRefresh = 0f;
+			return;
+		}
+		_routeRefresh -= dt;
+		if (_routeRefresh > 0f)
+			return;
+		_routeRefresh = 0.08f;
+		var path = _nav.GetCurrentNavigationPath();
+		var index = _nav.GetCurrentNavigationPathIndex();
+		if (index >= path.Length)
+		{
+			if (_routeVisual is not null)
+				_routeVisual.Visible = false;
+			return;
+		}
+		if (_routeVisual is null)
+		{
+			_routeMesh = new ImmediateMesh();
+			_routeVisual = new MeshInstance3D
+			{
+				Name = "NavigationRoute",
+				TopLevel = true,
+				Mesh = _routeMesh,
+				MaterialOverride = new StandardMaterial3D
+				{
+					AlbedoColor = new Color(1f, 0.2f, 0.12f),
+					ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+					NoDepthTest = true,
+				},
+				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+			};
+			AddChild(_routeVisual);
+			_routeVisual.GlobalTransform = Transform3D.Identity;
+		}
+		var offset = Vector3.Up * 0.12f;
+		_routeMesh!.ClearSurfaces();
+		_routeMesh.SurfaceBegin(Mesh.PrimitiveType.LineStrip);
+		_routeMesh.SurfaceAddVertex(GlobalPosition + offset);
+		for (var i = index; i < path.Length; i++)
+			_routeMesh.SurfaceAddVertex(path[i] + offset);
+		_routeMesh.SurfaceEnd();
+		_routeVisual.Visible = true;
+	}
 
 	/// <summary>Состояние тревоги (ставит <see cref="StealthBrain"/>; без стелса — Calm).</summary>
 	public AlertState Alert { get; set; } = AlertState.Calm;
